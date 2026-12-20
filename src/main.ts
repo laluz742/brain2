@@ -1,0 +1,257 @@
+import {
+  Notice,
+  Plugin,
+  TFile,
+  normalizePath,
+  requestUrl,
+} from "obsidian";
+import { BrainEngine, VaultBridge, VaultFileInfo } from "./engine";
+import { createProvider } from "./providers";
+import { Brain2SettingTab } from "./settings";
+import {
+  BrainPersistedData,
+  DEFAULT_SETTINGS,
+  HttpClient,
+} from "./types";
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+const obsidianHttpClient: HttpClient = async (req) => {
+  const res = await requestUrl({
+    url: req.url,
+    method: req.method,
+    headers: req.headers,
+    body: req.body,
+    throw: false,
+  });
+  return {
+    status: res.status,
+    json: res.json,
+    text: res.text,
+  };
+};
+
+export default class Brain2Plugin extends Plugin {
+  data!: BrainPersistedData;
+  private statusEl: HTMLElement | null = null;
+  private debounceTimer: number | null = null;
+  private isRunning = false;
+
+  async onload(): Promise<void> {
+    await this.loadBrainData();
+
+    this.addSettingTab(new Brain2SettingTab(this.app, this));
+
+    this.statusEl = this.addStatusBarItem();
+    this.statusEl.addClass("brain2-status");
+    this.setStatus("Brain2 bereit");
+
+    this.addRibbonIcon("brain", "Brain2: Karte öffnen", async () => {
+      await this.openBrainFile("Karte.canvas");
+    });
+
+    this.addCommand({
+      id: "brain2-open-karte",
+      name: "Karte öffnen (_brain/Karte.canvas)",
+      callback: async () => this.openBrainFile("Karte.canvas"),
+    });
+
+    this.addCommand({
+      id: "brain2-open-fokus",
+      name: "Fokus öffnen (_brain/Fokus.md)",
+      callback: async () => this.openBrainFile("Fokus.md"),
+    });
+
+    this.addCommand({
+      id: "brain2-sync-now",
+      name: "Jetzt aktualisieren",
+      callback: async () => this.runSync(true),
+    });
+
+    // Quiet vault watchers: ignore _brain/ and wait for a typing pause
+    const schedule = (path: string) => {
+      const brainPrefix = `${this.data.settings.brainFolder.replace(/\/+$/, "")}/`;
+      if (path.startsWith(brainPrefix) || !this.data.settings.autoProcess) return;
+      this.scheduleQuietSync();
+    };
+
+    this.registerEvent(
+      this.app.vault.on("create", (file) => {
+        if (file instanceof TFile) schedule(file.path);
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("modify", (file) => {
+        if (file instanceof TFile) schedule(file.path);
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (file) => {
+        if (file instanceof TFile) schedule(file.path);
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("rename", (file) => {
+        if (file instanceof TFile) schedule(file.path);
+      })
+    );
+  }
+
+  onunload(): void {
+    if (this.debounceTimer !== null) {
+      window.clearTimeout(this.debounceTimer);
+    }
+  }
+
+  async loadBrainData(): Promise<void> {
+    const raw = (await this.loadData()) as Partial<BrainPersistedData> | null;
+    this.data = {
+      settings: { ...DEFAULT_SETTINGS, ...(raw?.settings ?? {}) },
+      notes: raw?.notes ?? {},
+      clusters: raw?.clusters ?? [],
+      edges: raw?.edges ?? [],
+      queue: raw?.queue ?? [],
+      lastClusteredAt: raw?.lastClusteredAt ?? 0,
+    };
+  }
+
+  async saveBrainData(): Promise<void> {
+    await this.saveData(this.data);
+  }
+
+  private setStatus(text: string): void {
+    if (this.statusEl) {
+      this.statusEl.setText(text);
+    }
+  }
+
+  private scheduleQuietSync(): void {
+    if (this.debounceTimer !== null) {
+      window.clearTimeout(this.debounceTimer);
+    }
+    const delayMs = Math.max(5, this.data.settings.quietDelaySeconds) * 1000;
+    this.debounceTimer = window.setTimeout(() => {
+      this.debounceTimer = null;
+      void this.runSync(false);
+    }, delayMs);
+  }
+
+  private createVaultBridge(): VaultBridge {
+    const vault = this.app.vault;
+    const ensureParentDir = async (filePath: string) => {
+      const normalized = normalizePath(filePath);
+      const parts = normalized.split("/");
+      parts.pop();
+      let current = "";
+      for (const part of parts) {
+        current = current ? `${current}/${part}` : part;
+        if (!vault.getAbstractFileByPath(current)) {
+          await vault.createFolder(current);
+        }
+      }
+    };
+
+    return {
+      listFiles(): VaultFileInfo[] {
+        return vault.getFiles().map((f) => ({
+          path: f.path,
+          extension: f.extension,
+          mtime: f.stat.mtime,
+        }));
+      },
+      exists(path: string): boolean {
+        return vault.getAbstractFileByPath(normalizePath(path)) !== null;
+      },
+      async readText(path: string): Promise<string> {
+        const file = vault.getAbstractFileByPath(normalizePath(path));
+        if (!(file instanceof TFile)) throw new Error(`Not found: ${path}`);
+        return vault.cachedRead(file);
+      },
+      async readBinaryBase64(path: string): Promise<string> {
+        const file = vault.getAbstractFileByPath(normalizePath(path));
+        if (!(file instanceof TFile)) throw new Error(`Not found: ${path}`);
+        const buf = await vault.readBinary(file);
+        return arrayBufferToBase64(buf);
+      },
+      async writeBrainFile(path: string, content: string): Promise<void> {
+        const normalized = normalizePath(path);
+        await ensureParentDir(normalized);
+        const existing = vault.getAbstractFileByPath(normalized);
+        if (existing instanceof TFile) {
+          await vault.modify(existing, content);
+        } else {
+          await vault.create(normalized, content);
+        }
+      },
+      async deleteBrainFile(path: string): Promise<void> {
+        const existing = vault.getAbstractFileByPath(normalizePath(path));
+        if (existing instanceof TFile) {
+          await vault.delete(existing);
+        }
+      },
+      listBrainClusterFiles(clusterDir: string): string[] {
+        const prefix = `${normalizePath(clusterDir)}/`;
+        return vault
+          .getFiles()
+          .map((f) => f.path)
+          .filter((p) => p.startsWith(prefix) && p.endsWith(".md"));
+      },
+    };
+  }
+
+  async runSync(showNotice: boolean): Promise<void> {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    try {
+      const provider = createProvider(this.data.settings, obsidianHttpClient);
+      const engine = new BrainEngine(
+        this.createVaultBridge(),
+        provider,
+        this.data,
+        () => this.saveBrainData(),
+        (msg) => this.setStatus(`Brain2: ${msg}`)
+      );
+
+      const res = await engine.syncAll(Date.now());
+      this.setStatus(`Brain2 · ${res.clusters} Cluster`);
+      if (showNotice) {
+        new Notice(
+          `Brain2 aktualisiert: ${res.processed} verarbeitet, ${res.clusters} Cluster${
+            res.failed ? `, ${res.failed} warten auf Wiederholung` : ""
+          }.`
+        );
+      }
+    } catch (err) {
+      this.setStatus("Brain2: Fehler");
+      if (showNotice) {
+        new Notice(`Brain2 Fehler: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      this.isRunning = false;
+    }
+  }
+
+  private async openBrainFile(relativeName: string): Promise<void> {
+    const brainDir = this.data.settings.brainFolder.replace(/\/+$/, "");
+    const targetPath = normalizePath(`${brainDir}/${relativeName}`);
+    let file = this.app.vault.getAbstractFileByPath(targetPath);
+    if (!file) {
+      await this.runSync(false);
+      file = this.app.vault.getAbstractFileByPath(targetPath);
+    }
+    if (file instanceof TFile) {
+      await this.app.workspace.getLeaf(false).openFile(file);
+    } else {
+      new Notice(`Brain2: ${targetPath} konnte noch nicht geöffnet werden.`);
+    }
+  }
+}

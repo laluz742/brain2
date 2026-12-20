@@ -1,0 +1,205 @@
+import { describe, expect, it } from "vitest";
+import { BrainEngine, VaultBridge, VaultFileInfo } from "../src/engine";
+import {
+  buildGraphEdges,
+  computeNoteProminence,
+  detectCommunities,
+  matchStableClusters,
+} from "../src/graph";
+import { LocalFallbackProvider } from "../src/providers";
+import { BrainPersistedData, DEFAULT_SETTINGS, IndexedNote } from "../src/types";
+
+function createMemoryVault(initial: Record<string, { content: string; mtime: number }>) {
+  const files = new Map<string, { content: string; mtime: number }>(
+    Object.entries(initial)
+  );
+  const writtenPaths: string[] = [];
+
+  const bridge: VaultBridge = {
+    listFiles(): VaultFileInfo[] {
+      return Array.from(files.entries()).map(([path, v]) => ({
+        path,
+        extension: path.split(".").pop() ?? "",
+        mtime: v.mtime,
+      }));
+    },
+    exists(path: string): boolean {
+      return files.has(path);
+    },
+    async readText(path: string): Promise<string> {
+      const f = files.get(path);
+      if (!f) throw new Error(`Missing ${path}`);
+      return f.content;
+    },
+    async readBinaryBase64(path: string): Promise<string> {
+      const f = files.get(path);
+      if (!f) throw new Error(`Missing ${path}`);
+      return Buffer.from(f.content).toString("base64");
+    },
+    async writeBrainFile(path: string, content: string): Promise<void> {
+      writtenPaths.push(path);
+      files.set(path, { content, mtime: Date.now() });
+    },
+    async deleteBrainFile(path: string): Promise<void> {
+      files.delete(path);
+    },
+    listBrainClusterFiles(clusterDir: string): string[] {
+      const prefix = `${clusterDir}/`;
+      return Array.from(files.keys()).filter(
+        (p) => p.startsWith(prefix) && p.endsWith(".md")
+      );
+    },
+  };
+
+  return { files, writtenPaths, bridge };
+}
+
+describe("Brain2 Core Engine", () => {
+  it("never modifies user notes and generates Karte.canvas, Fokus.md, and Cluster notes", async () => {
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    const old = Date.parse("2026-11-20T12:00:00Z");
+
+    const { files, writtenPaths, bridge } = createMemoryVault({
+      "Meeting Atlas.md": {
+        content:
+          "# Meeting Atlas\nAbstimmung mit Tom zum Event-Schema.\n[[Skizze Datenmodell.excalidraw]]\n- [ ] API-Schnittstelle mit Tom finalisieren 📅 2026-12-21\n",
+        mtime: now,
+      },
+      "Skizze Datenmodell.excalidraw.md": {
+        content: "## Text Elements\nClient Event-Bus Sync-Store Tom\n%%\nJSON",
+        mtime: now,
+      },
+      "Skizze Datenmodell.excalidraw.png": {
+        content: "PNG_BINARY_BYTES",
+        mtime: now,
+      },
+      "Angebote Schreiner.md": {
+        content: "# Angebote Schreiner\nVergleich Eichenfronten Küche Altbau.",
+        mtime: old,
+      },
+    });
+
+    const data: BrainPersistedData = {
+      settings: { ...DEFAULT_SETTINGS, provider: "local" },
+      notes: {},
+      clusters: [],
+      edges: [],
+      queue: [],
+      lastClusteredAt: 0,
+    };
+
+    const engine = new BrainEngine(
+      bridge,
+      new LocalFallbackProvider(),
+      data,
+      async () => {}
+    );
+
+    const res = await engine.syncAll(now);
+    expect(res.processed).toBe(3); // Excalidraw PNG companion is not double-indexed
+    expect(res.failed).toBe(0);
+    expect(res.clusters).toBeGreaterThanOrEqual(1);
+
+    // Guarantee: ONLY _brain/ files were written
+    expect(writtenPaths.length).toBeGreaterThanOrEqual(3);
+    for (const p of writtenPaths) {
+      expect(p.startsWith("_brain/")).toBe(true);
+    }
+
+    // Verify Karte.canvas is valid Obsidian Canvas JSON
+    const canvasRaw = files.get("_brain/Karte.canvas")?.content ?? "";
+    const canvas = JSON.parse(canvasRaw);
+    expect(Array.isArray(canvas.nodes)).toBe(true);
+    expect(canvas.nodes.some((n: { type: string }) => n.type === "group")).toBe(true);
+
+    // Verify Fokus.md contains the urgent task
+    const fokus = files.get("_brain/Fokus.md")?.content ?? "";
+    expect(fokus).toContain("API-Schnittstelle mit Tom finalisieren");
+    expect(fokus).toContain("2026-12-21");
+  });
+
+  it("raises prominence as a task deadline approaches and lets dormant notes sink", () => {
+    const now = Date.parse("2026-12-20T12:00:00Z");
+
+    const urgentNote: IndexedNote = {
+      path: "urgent.md",
+      kind: "note",
+      mtime: now - 10 * 86400_000,
+      contentHash: "1",
+      title: "Urgent",
+      summary: "",
+      transcriptOrOcr: null,
+      entities: [],
+      tasks: [{ text: "Abgabe", dueDate: "2026-12-21", done: false }],
+      explicitLinks: [],
+      embedding: [1, 0],
+      processedAt: now,
+    };
+
+    const dormantNote: IndexedNote = {
+      ...urgentNote,
+      path: "dormant.md",
+      mtime: now - 30 * 86400_000,
+      tasks: [],
+    };
+
+    const urgentProm = computeNoteProminence(urgentNote, now);
+    const dormantProm = computeNoteProminence(dormantNote, now);
+
+    expect(urgentProm.tier).toBe("urgent");
+    expect(dormantProm.tier).toBe("dormant");
+    expect(urgentProm.score).toBeGreaterThan(dormantProm.score);
+  });
+
+  it("preserves stable cluster names via Jaccard overlap and weights manual links heavier", () => {
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    const makeNote = (path: string, embedding: number[], explicitLinks: string[] = []): IndexedNote => ({
+      path,
+      kind: "note",
+      mtime: now,
+      contentHash: path,
+      title: path,
+      summary: path,
+      transcriptOrOcr: null,
+      entities: ["Atlas"],
+      tasks: [],
+      explicitLinks,
+      embedding,
+      processedAt: now,
+    });
+
+    const notes = [
+      makeNote("a.md", [1, 0], ["b.md"]),
+      makeNote("b.md", [0.95, 0.05]),
+      makeNote("c.md", [0, 1]),
+    ];
+
+    const edges = buildGraphEdges(notes, 0.7, 3);
+    const manualEdge = edges.find((e) => e.from === "a.md" && e.to === "b.md");
+    expect(manualEdge?.type).toBe("manual");
+    expect(manualEdge?.weight).toBe(1.0);
+
+    const communities = detectCommunities(notes, edges);
+    const prevClusters = [
+      {
+        id: "stable-1",
+        name: "Projekt Atlas",
+        summary: "Alt",
+        notePaths: ["a.md", "b.md"],
+        prominence: 0.8,
+        tier: "active" as const,
+      },
+    ];
+
+    const matched = matchStableClusters(
+      communities,
+      prevClusters,
+      new Map(notes.map((n) => [n.path, n])),
+      now
+    );
+
+    const atlasMatch = matched.find((m) => m.notePaths.includes("a.md"));
+    expect(atlasMatch?.id).toBe("stable-1");
+    expect(atlasMatch?.existingName).toBe("Projekt Atlas");
+  });
+});

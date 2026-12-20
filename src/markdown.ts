@@ -1,0 +1,190 @@
+import { computeNoteProminence } from "./graph";
+import { ClusterInfo, GraphEdge, IndexedNote } from "./types";
+
+export function sanitizeFilename(name: string): string {
+  return name.replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim() || "Thema";
+}
+
+function formatIsoDate(nowMs: number): string {
+  const d = new Date(nowMs);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Generates _brain/Fokus.md:
+ * Calm single-page overview of upcoming tasks (grouped/sorted by urgency) and active clusters.
+ */
+export function buildFokusMarkdown(
+  clusters: ClusterInfo[],
+  notesByPath: Map<string, IndexedNote>,
+  brainFolder: string,
+  nowMs: number
+): string {
+  const lines: string[] = [
+    "---",
+    "brain_generated: true",
+    `updated: ${formatIsoDate(nowMs)}`,
+    "---",
+    "",
+    "# Fokus",
+    "",
+    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)} · [[${brainFolder}/Karte.canvas|Zur räumlichen Karte]]`,
+    "",
+    "## Aufgaben nach Dringlichkeit",
+    "",
+  ];
+
+  const clusterNameByPath = new Map<string, string>();
+  for (const c of clusters) {
+    for (const p of c.notePaths) clusterNameByPath.set(p, c.name);
+  }
+
+  const openTasks: Array<{
+    text: string;
+    dueDate: string | null;
+    notePath: string;
+    noteTitle: string;
+    clusterName: string;
+  }> = [];
+
+  for (const note of notesByPath.values()) {
+    for (const t of note.tasks) {
+      if (t.done) continue;
+      openTasks.push({
+        text: t.text,
+        dueDate: t.dueDate,
+        notePath: note.path,
+        noteTitle: note.title,
+        clusterName: clusterNameByPath.get(note.path) ?? "Ohne Cluster",
+      });
+    }
+  }
+
+  openTasks.sort((a, b) => {
+    if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+    if (a.dueDate) return -1;
+    if (b.dueDate) return 1;
+    return a.clusterName.localeCompare(b.clusterName);
+  });
+
+  if (openTasks.length === 0) {
+    lines.push("_Keine offenen Aufgaben erkannt._", "");
+  } else {
+    for (const t of openTasks) {
+      const due = t.dueDate ? ` **(${t.dueDate})**` : "";
+      lines.push(
+        `- [ ] ${t.text}${due} — _${t.clusterName}_ · [[${t.notePath}|${t.noteTitle}]]`
+      );
+    }
+    lines.push("");
+  }
+
+  lines.push("## Themen-Cluster", "");
+
+  const sortedClusters = [...clusters].sort((a, b) => b.prominence - a.prominence);
+  for (const c of sortedClusters) {
+    const label =
+      c.tier === "urgent" ? "Fokus" : c.tier === "active" ? "Aktiv" : "Ruhend";
+    const fileName = sanitizeFilename(c.name);
+    lines.push(
+      `- **[[${brainFolder}/Cluster/${fileName}|${c.name}]]** (${label}, ${c.notePaths.length} Einträge)${
+        c.summary ? ` — ${c.summary}` : ""
+      }`
+    );
+  }
+
+  lines.push("");
+  return lines.join("\n");
+}
+
+/**
+ * Generates _brain/Cluster/<Name>.md:
+ * Contains cluster summary, open/done tasks, notes (including OCR/transcripts from
+ * Excalidraw/images/audio so everything is searchable in Obsidian), and related links.
+ */
+export function buildClusterMarkdown(
+  cluster: ClusterInfo,
+  notesByPath: Map<string, IndexedNote>,
+  edges: GraphEdge[],
+  brainFolder: string,
+  nowMs: number
+): string {
+  const notes = cluster.notePaths
+    .map((p) => notesByPath.get(p))
+    .filter((n): n is IndexedNote => Boolean(n))
+    .sort((a, b) => computeNoteProminence(b, nowMs).score - computeNoteProminence(a, nowMs).score);
+
+  const lines: string[] = [
+    "---",
+    "brain_generated: true",
+    `cluster_id: ${cluster.id}`,
+    `updated: ${formatIsoDate(nowMs)}`,
+    "---",
+    "",
+    `# ${cluster.name}`,
+    "",
+    `> [[${brainFolder}/Fokus|← Fokus]] · [[${brainFolder}/Karte.canvas|Karte]]`,
+    "",
+  ];
+
+  if (cluster.summary) {
+    lines.push(cluster.summary, "");
+  }
+
+  // Tasks in this cluster
+  const allTasks = notes.flatMap((n) =>
+    n.tasks.map((t) => ({ ...t, notePath: n.path, noteTitle: n.title }))
+  );
+
+  if (allTasks.length > 0) {
+    lines.push("## Aufgaben", "");
+    allTasks.sort((a, b) => {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+      if (a.dueDate) return -1;
+      if (b.dueDate) return 1;
+      return 0;
+    });
+    for (const t of allTasks) {
+      const box = t.done ? "x" : " ";
+      const due = t.dueDate ? ` (${t.dueDate})` : "";
+      lines.push(`- [${box}] ${t.text}${due} — [[${t.notePath}|${t.noteTitle}]]`);
+    }
+    lines.push("");
+  }
+
+  // Notes & extracted OCR / transcripts
+  lines.push("## Inhalte", "");
+  for (const n of notes) {
+    const kindLabel = n.kind !== "note" ? ` · _${n.kind}_` : "";
+    lines.push(`### [[${n.path}|${n.title}]]${kindLabel}`, "");
+    if (n.summary) {
+      lines.push(n.summary, "");
+    }
+    if (n.transcriptOrOcr) {
+      lines.push(`> **Erkannter Text / Beschreibung:** ${n.transcriptOrOcr}`, "");
+    }
+  }
+
+  // Connections touching this cluster
+  const pathSet = new Set(cluster.notePaths);
+  const relevantEdges = edges.filter((e) => pathSet.has(e.from) || pathSet.has(e.to));
+  if (relevantEdges.length > 0) {
+    lines.push("## Verbindungen", "");
+    for (const e of relevantEdges.slice(0, 15)) {
+      const a = notesByPath.get(e.from);
+      const b = notesByPath.get(e.to);
+      if (!a || !b) continue;
+      const arrow = e.type === "manual" ? "↔" : "⇢";
+      lines.push(
+        `- [[${a.path}|${a.title}]] ${arrow} [[${b.path}|${b.title}]] — _${e.reason}_`
+      );
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}

@@ -1,0 +1,121 @@
+export type ProviderKind = "gemini" | "openai" | "local";
+
+export type NoteKind =
+  | "note"
+  | "excalidraw"
+  | "image"
+  | "audio";
+
+export interface ExtractedTask {
+  text: string;
+  dueDate: string | null; // ISO YYYY-MM-DD or null
+  done: boolean;
+}
+
+export interface ExtractionResult {
+  title: string;
+  summary: string;
+  transcriptOrOcr: string | null;
+  entities: string[];
+  tasks: ExtractedTask[];
+}
+
+export interface IndexedNote {
+  path: string;
+  kind: NoteKind;
+  mtime: number;
+  contentHash: string;
+  title: string;
+  summary: string;
+  transcriptOrOcr: string | null;
+  entities: string[];
+  tasks: ExtractedTask[];
+  explicitLinks: string[]; // resolved note paths from [[...]]
+  pinnedCluster?: string; // optional manual cluster override from frontmatter
+  embedding: number[];
+  processedAt: number;
+}
+
+export interface GraphEdge {
+  from: string; // note path
+  to: string; // note path
+  weight: number;
+  type: "manual" | "auto";
+  reason: string;
+}
+
+export interface ClusterInfo {
+  id: string;
+  name: string;
+  summary: string;
+  notePaths: string[];
+  prominence: number; // 0..1
+  tier: "urgent" | "active" | "dormant";
+}
+
+export interface ProminenceInfo {
+  score: number; // 0..1
+  tier: "urgent" | "active" | "dormant";
+  nearestDueDays: number | null;
+}
+
+export interface PendingJob {
+  path: string;
+  attempts: number;
+  nextRetryAt: number;
+  lastError?: string;
+}
+
+export interface BrainSettings {
+  provider: ProviderKind;
+  geminiApiKey: string;
+  geminiModel: string;
+  geminiEmbeddingModel: string;
+  openaiApiKey: string;
+  openaiModel: string;
+  openaiEmbeddingModel: string;
+  brainFolder: string;
+  autoProcess: boolean;
+  quietDelaySeconds: number;
+  similarityThreshold: number;
+  maxRelatedPerNote: number;
+}
+
+export interface BrainPersistedData {
+  settings: BrainSettings;
+  notes: Record<string, IndexedNote>;
+  clusters: ClusterInfo[];
+  edges: GraphEdge[];
+  queue: PendingJob[];
+  lastClusteredAt: number;
+}
+
+export const DEFAULT_SETTINGS: BrainSettings = {
+  provider: "gemini",
+  geminiApiKey: "",
+  geminiModel: "gemini-2.5-flash",
+  geminiEmbeddingModel: "gemini-embedding-001",
+  openaiApiKey: "",
+  openaiModel: "gpt-4o-mini",
+  openaiEmbeddingModel: "text-embedding-3-small",
+  brainFolder: "_brain",
+  autoProcess: true,
+  quietDelaySeconds: 20,
+  similarityThreshold: 0.62,
+  maxRelatedPerNote: 5,
+};
+
+export interface HttpRequest {
+  url: string;
+  method: "POST" | "GET";
+  headers: Record<string, string>;
+  body?: string;
+}
+
+export interface HttpResponse {
+  status: number;
+  json: unknown;
+  text: string;
+}
+
+export type HttpClient = (req: HttpRequest) => Promise<HttpResponse>;

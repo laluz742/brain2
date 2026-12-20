@@ -1,0 +1,404 @@
+import { buildKarteCanvas } from "./canvas";
+import {
+  buildGraphEdges,
+  detectCommunities,
+  matchStableClusters,
+} from "./graph";
+import {
+  buildClusterMarkdown,
+  buildFokusMarkdown,
+  sanitizeFilename,
+} from "./markdown";
+import { AIProvider } from "./providers";
+import {
+  BrainPersistedData,
+  ClusterInfo,
+  IndexedNote,
+  NoteKind,
+} from "./types";
+
+export interface VaultFileInfo {
+  path: string;
+  extension: string;
+  mtime: number;
+}
+
+export interface VaultBridge {
+  listFiles(): VaultFileInfo[];
+  exists(path: string): boolean;
+  readText(path: string): Promise<string>;
+  readBinaryBase64(path: string): Promise<string>;
+  writeBrainFile(path: string, content: string): Promise<void>;
+  deleteBrainFile(path: string): Promise<void>;
+  listBrainClusterFiles(clusterDir: string): string[];
+}
+
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
+const AUDIO_EXTS = new Set(["m4a", "mp3", "wav", "ogg", "webm"]);
+
+const MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  m4a: "audio/mp4",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  webm: "audio/webm",
+};
+
+function hashString(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function isoDateFromMs(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function extractFrontmatterCluster(markdown: string): string | undefined {
+  const fm = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fm) return undefined;
+  const line = fm[1].match(/^brain_cluster\s*:\s*(.+)$/m);
+  if (!line) return undefined;
+  return line[1].trim().replace(/^["']|["']$/g, "") || undefined;
+}
+
+export function extractExplicitLinks(
+  markdown: string,
+  allNotePaths: string[]
+): string[] {
+  const matches = markdown.matchAll(/\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g);
+  const resolved: string[] = [];
+
+  for (const m of matches) {
+    const rawTarget = m[1].trim();
+    if (!rawTarget) continue;
+    const normalized = rawTarget.toLowerCase();
+
+    const hit = allNotePaths.find((p) => {
+      const lower = p.toLowerCase();
+      const baseNoExt = lower.split("/").pop()?.replace(/\.excalidraw\.md$|\.md$/i, "") ?? "";
+      return (
+        lower === normalized ||
+        lower === `${normalized}.md` ||
+        baseNoExt === normalized
+      );
+    });
+
+    if (hit && !resolved.includes(hit)) {
+      resolved.push(hit);
+    }
+  }
+  return resolved;
+}
+
+function extractExcalidrawPlainText(markdown: string): string {
+  const section = markdown.match(/##\s+Text Elements\s*\r?\n([\s\S]*?)(?:\r?\n%%|\r?\n##\s+|$)/i);
+  if (!section) return "";
+  return section[1]
+    .replace(/\^[a-zA-Z0-9_-]+/g, "")
+    .trim();
+}
+
+export function classifyFile(
+  file: VaultFileInfo,
+  brainFolder: string,
+  allPathsSet: Set<string>
+): NoteKind | null {
+  const prefix = `${brainFolder.replace(/\/+$/, "")}/`;
+  if (file.path.startsWith(prefix) || file.path.startsWith(".obsidian/")) {
+    return null;
+  }
+
+  const lower = file.path.toLowerCase();
+  if (lower.endsWith(".excalidraw.md")) {
+    return "excalidraw";
+  }
+
+  // Skip auto-exported Excalidraw PNGs when the companion .excalidraw.md exists
+  if (lower.endsWith(".excalidraw.png")) {
+    const companionMd = file.path.replace(/\.png$/i, ".md");
+    if (allPathsSet.has(companionMd)) return null;
+  }
+
+  const ext = file.extension.toLowerCase();
+  if (ext === "md") return "note";
+  if (IMAGE_EXTS.has(ext)) return "image";
+  if (AUDIO_EXTS.has(ext)) return "audio";
+  return null;
+}
+
+export class BrainEngine {
+  constructor(
+    private readonly vault: VaultBridge,
+    private readonly provider: AIProvider,
+    private readonly data: BrainPersistedData,
+    private readonly saveState: () => Promise<void>,
+    private readonly onStatus?: (msg: string) => void
+  ) {}
+
+  enqueuePath(path: string): void {
+    const existing = this.data.queue.find((j) => j.path === path);
+    if (existing) {
+      existing.nextRetryAt = 0;
+      return;
+    }
+    this.data.queue.push({ path, attempts: 0, nextRetryAt: 0 });
+  }
+
+  removeDeletedPaths(currentPaths: Set<string>): boolean {
+    let changed = false;
+    for (const p of Object.keys(this.data.notes)) {
+      if (!currentPaths.has(p)) {
+        delete this.data.notes[p];
+        changed = true;
+      }
+    }
+    this.data.queue = this.data.queue.filter((j) => currentPaths.has(j.path));
+    return changed;
+  }
+
+  /**
+   * Scans the vault for new/changed files, queues them, processes pending jobs,
+   * updates the association graph + clusters, and regenerates _brain/.
+   * Never modifies any file outside _brain/.
+   */
+  async syncAll(nowMs: number = Date.now()): Promise<{
+    processed: number;
+    failed: number;
+    clusters: number;
+  }> {
+    const allFiles = this.vault.listFiles();
+    const allPathsSet = new Set(allFiles.map((f) => f.path));
+    const eligibleFiles = allFiles.filter(
+      (f) => classifyFile(f, this.data.settings.brainFolder, allPathsSet) !== null
+    );
+    const eligiblePaths = new Set(eligibleFiles.map((f) => f.path));
+
+    let dirty = this.removeDeletedPaths(eligiblePaths);
+
+    for (const file of eligibleFiles) {
+      const indexed = this.data.notes[file.path];
+      if (!indexed || indexed.mtime !== file.mtime) {
+        this.enqueuePath(file.path);
+      }
+    }
+
+    let processed = 0;
+    let failed = 0;
+    const filesByPath = new Map(eligibleFiles.map((f) => [f.path, f]));
+    const allNotePaths = eligibleFiles.map((f) => f.path);
+
+    const remainingQueue = [];
+    for (const job of this.data.queue) {
+      if (job.nextRetryAt > nowMs) {
+        remainingQueue.push(job);
+        continue;
+      }
+      const file = filesByPath.get(job.path);
+      if (!file) continue;
+
+      const kind = classifyFile(file, this.data.settings.brainFolder, allPathsSet);
+      if (!kind) continue;
+
+      try {
+        this.onStatus?.(`Verarbeite ${file.path}…`);
+        const updated = await this.processFile(file, kind, allNotePaths, nowMs);
+        if (updated) {
+          processed++;
+          dirty = true;
+        }
+      } catch (err) {
+        failed++;
+        const attempts = job.attempts + 1;
+        const backoffMs = Math.min(30 * 60 * 1000, Math.pow(2, attempts) * 15_000);
+        remainingQueue.push({
+          path: job.path,
+          attempts,
+          nextRetryAt: nowMs + backoffMs,
+          lastError: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    this.data.queue = remainingQueue;
+
+    if (dirty || this.data.clusters.length === 0) {
+      await this.rebuildGraphAndBrain(nowMs);
+    }
+
+    await this.saveState();
+    this.onStatus?.("Bereit");
+    return { processed, failed, clusters: this.data.clusters.length };
+  }
+
+  private async processFile(
+    file: VaultFileInfo,
+    kind: NoteKind,
+    allNotePaths: string[],
+    nowMs: number
+  ): Promise<boolean> {
+    let markdownText: string | undefined;
+    let binaryBase64: string | undefined;
+    let mimeType: string | undefined;
+    let contentHash = "";
+    let explicitLinks: string[] = [];
+    let pinnedCluster: string | undefined;
+
+    if (kind === "note") {
+      markdownText = await this.vault.readText(file.path);
+      contentHash = hashString(markdownText);
+      explicitLinks = extractExplicitLinks(markdownText, allNotePaths);
+      pinnedCluster = extractFrontmatterCluster(markdownText);
+    } else if (kind === "excalidraw") {
+      const rawMd = await this.vault.readText(file.path);
+      const plainText = extractExcalidrawPlainText(rawMd);
+      pinnedCluster = extractFrontmatterCluster(rawMd);
+      explicitLinks = extractExplicitLinks(plainText, allNotePaths);
+
+      const pngPath = file.path.replace(/\.md$/i, ".png");
+      if (this.vault.exists(pngPath)) {
+        binaryBase64 = await this.vault.readBinaryBase64(pngPath);
+        mimeType = "image/png";
+      }
+      markdownText = plainText || undefined;
+      contentHash = hashString(`${plainText}::${binaryBase64 ? binaryBase64.length : 0}::${file.mtime}`);
+    } else {
+      binaryBase64 = await this.vault.readBinaryBase64(file.path);
+      mimeType = MIME_BY_EXT[file.extension.toLowerCase()];
+      contentHash = hashString(`${file.path}::${binaryBase64.length}::${file.mtime}`);
+    }
+
+    const existing = this.data.notes[file.path];
+    if (existing && existing.contentHash === contentHash) {
+      existing.mtime = file.mtime;
+      return false;
+    }
+
+    const extraction = await this.provider.extract({
+      path: file.path,
+      kind,
+      referenceDateIso: isoDateFromMs(file.mtime),
+      markdownText,
+      binaryBase64,
+      mimeType,
+    });
+
+    const embedSource = [
+      extraction.title,
+      extraction.summary,
+      extraction.transcriptOrOcr ?? "",
+      extraction.entities.join(", "),
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const embedding = await this.provider.embed(embedSource);
+
+    const indexed: IndexedNote = {
+      path: file.path,
+      kind,
+      mtime: file.mtime,
+      contentHash,
+      title: extraction.title,
+      summary: extraction.summary,
+      transcriptOrOcr: extraction.transcriptOrOcr,
+      entities: extraction.entities,
+      tasks: extraction.tasks,
+      explicitLinks,
+      pinnedCluster,
+      embedding,
+      processedAt: nowMs,
+    };
+
+    this.data.notes[file.path] = indexed;
+    return true;
+  }
+
+  async rebuildGraphAndBrain(nowMs: number = Date.now()): Promise<void> {
+    const notes = Object.values(this.data.notes);
+    const notesByPath = new Map(notes.map((n) => [n.path, n]));
+
+    this.onStatus?.("Aktualisiere Graph & Cluster…");
+    const edges = buildGraphEdges(
+      notes,
+      this.data.settings.similarityThreshold,
+      this.data.settings.maxRelatedPerNote
+    );
+
+    const communities = detectCommunities(notes, edges);
+    const matched = matchStableClusters(
+      communities,
+      this.data.clusters,
+      notesByPath,
+      nowMs
+    );
+
+    const newClusters: ClusterInfo[] = [];
+    for (const m of matched) {
+      let name = m.pinnedName || m.existingName;
+      let summary = m.existingSummary ?? "";
+
+      if (!name) {
+        const summaries = m.notePaths
+          .map((p) => notesByPath.get(p))
+          .filter((n): n is IndexedNote => Boolean(n))
+          .map((n) => `${n.title}: ${n.summary}`);
+        const named = await this.provider.nameCluster(summaries);
+        name = named.name;
+        summary = named.summary;
+      }
+
+      newClusters.push({
+        id: m.id,
+        name,
+        summary,
+        notePaths: m.notePaths,
+        prominence: m.prominence,
+        tier: m.tier,
+      });
+    }
+
+    this.data.edges = edges;
+    this.data.clusters = newClusters;
+    this.data.lastClusteredAt = nowMs;
+
+    // Write _brain/ artifacts (never touches user notes)
+    const brainDir = this.data.settings.brainFolder.replace(/\/+$/, "");
+    const clusterDir = `${brainDir}/Cluster`;
+
+    const canvasData = buildKarteCanvas(newClusters, notesByPath, edges, nowMs);
+    await this.vault.writeBrainFile(
+      `${brainDir}/Karte.canvas`,
+      JSON.stringify(canvasData, null, 2)
+    );
+
+    const fokusMd = buildFokusMarkdown(newClusters, notesByPath, brainDir, nowMs);
+    await this.vault.writeBrainFile(`${brainDir}/Fokus.md`, fokusMd);
+
+    const expectedClusterFiles = new Set<string>();
+    for (const cluster of newClusters) {
+      const filePath = `${clusterDir}/${sanitizeFilename(cluster.name)}.md`;
+      expectedClusterFiles.add(filePath);
+      const md = buildClusterMarkdown(cluster, notesByPath, edges, brainDir, nowMs);
+      await this.vault.writeBrainFile(filePath, md);
+    }
+
+    // Clean up stale cluster files inside _brain/Cluster/
+    for (const existingPath of this.vault.listBrainClusterFiles(clusterDir)) {
+      if (!expectedClusterFiles.has(existingPath)) {
+        await this.vault.deleteBrainFile(existingPath);
+      }
+    }
+  }
+}

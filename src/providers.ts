@@ -1,0 +1,428 @@
+import {
+  BrainSettings,
+  ExtractionResult,
+  HttpClient,
+  NoteKind,
+} from "./types";
+
+export interface ExtractInput {
+  path: string;
+  kind: NoteKind;
+  referenceDateIso: string; // YYYY-MM-DD anchored to file mtime/ctime
+  markdownText?: string;
+  binaryBase64?: string;
+  mimeType?: string;
+}
+
+export interface AIProvider {
+  readonly name: string;
+  extract(input: ExtractInput): Promise<ExtractionResult>;
+  embed(text: string): Promise<number[]>;
+  nameCluster(noteSummaries: string[]): Promise<{ name: string; summary: string }>;
+}
+
+function buildExtractionPrompt(input: ExtractInput): string {
+  return [
+    "Du bist der stille Extraktions-Motor eines persönlichen deutschen Second Brain.",
+    `Heutiges Referenzdatum dieser Notiz: ${input.referenceDateIso}.`,
+    `Dateipfad: ${input.path} (Typ: ${input.kind}).`,
+    "",
+    "Aufgabe:",
+    "- Analysiere den gesamten Inhalt (Text, Handschrift, Skizze, Foto/Screenshot oder Sprachnotiz).",
+    "- Bei Handschrift: erkenne den Text vollständig in transcriptOrOcr.",
+    "- Bei Skizzen/Diagrammen/Fotos: beschreibe Inhalt und Struktur prägnant in transcriptOrOcr.",
+    "- Bei Sprachnotizen: erstelle ein sauberes Transkript in transcriptOrOcr.",
+    "- Extrahiere alle Aufgaben (inkl. Markdown-Checkboxes - [ ] / - [x] und impliziter To-dos) und löse relative Termine (z. B. 'nächsten Dienstag', 'morgen') relativ zum Referenzdatum als YYYY-MM-DD auf.",
+    "- Extrahiere zentrale Entitäten (Personen, Projekte, Themenbegriffe, max. 8).",
+    "",
+    "Antworte AUSSCHLIESSLICH mit gültigem JSON in diesem Format:",
+    "{",
+    '  "title": "Kurzer, klarer Titel (max. 6 Wörter)",',
+    '  "summary": "1-2 knappe Sätze auf Deutsch.",',
+    '  "transcriptOrOcr": "Erkannter Text / Beschreibung / Transkript oder null bei reinem Text",',
+    '  "entities": ["Begriff 1", "Person 1"],',
+    '  "tasks": [{ "text": "Aufgabe", "dueDate": "YYYY-MM-DD oder null", "done": false }]',
+    "}",
+  ].join("\n");
+}
+
+function safeParseJson<T>(raw: string): T {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  return JSON.parse(candidate) as T;
+}
+
+function normalizeExtraction(raw: Partial<ExtractionResult>, fallbackPath: string): ExtractionResult {
+  const fallbackTitle = fallbackPath
+    .split("/")
+    .pop()
+    ?.replace(/\.excalidraw\.md$|\.md$|\.[^.]+$/i, "") || "Notiz";
+
+  return {
+    title: typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : fallbackTitle,
+    summary: typeof raw.summary === "string" ? raw.summary.trim() : "",
+    transcriptOrOcr:
+      typeof raw.transcriptOrOcr === "string" && raw.transcriptOrOcr.trim()
+        ? raw.transcriptOrOcr.trim()
+        : null,
+    entities: Array.isArray(raw.entities)
+      ? raw.entities.filter((e): e is string => typeof e === "string" && e.trim().length > 0).slice(0, 10)
+      : [],
+    tasks: Array.isArray(raw.tasks)
+      ? raw.tasks
+          .filter((t) => Boolean(t && typeof t.text === "string" && t.text.trim()))
+          .map((t) => ({
+            text: t.text.trim(),
+            dueDate:
+              typeof t.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t.dueDate.trim())
+                ? t.dueDate.trim()
+                : null,
+            done: Boolean(t.done),
+          }))
+      : [],
+  };
+}
+
+/**
+ * Gemini Provider:
+ * Ein einziger API-Key für Text, Handschrift/Excalidraw-PNG, Fotos, Audio UND Embeddings.
+ */
+export class GeminiProvider implements AIProvider {
+  readonly name = "gemini";
+
+  constructor(
+    private readonly apiKey: string,
+    private readonly model: string,
+    private readonly embeddingModel: string,
+    private readonly http: HttpClient
+  ) {}
+
+  async extract(input: ExtractInput): Promise<ExtractionResult> {
+    const parts: Array<Record<string, unknown>> = [{ text: buildExtractionPrompt(input) }];
+
+    if (input.markdownText && input.markdownText.trim()) {
+      parts.push({ text: `\n--- NOTIZINHALT ---\n${input.markdownText.slice(0, 24000)}` });
+    }
+    if (input.binaryBase64 && input.mimeType) {
+      parts.push({
+        inline_data: {
+          mime_type: input.mimeType,
+          data: input.binaryBase64,
+        },
+      });
+    }
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      this.model
+    )}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+
+    const res = await this.http({
+      url,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts }],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Gemini extract failed (${res.status}): ${res.text.slice(0, 200)}`);
+    }
+
+    const data = res.json as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}";
+    return normalizeExtraction(safeParseJson<Partial<ExtractionResult>>(text), input.path);
+  }
+
+  async embed(text: string): Promise<number[]> {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      this.embeddingModel
+    )}:embedContent?key=${encodeURIComponent(this.apiKey)}`;
+
+    const res = await this.http({
+      url,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: `models/${this.embeddingModel}`,
+        content: { parts: [{ text: text.slice(0, 8000) }] },
+      }),
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Gemini embed failed (${res.status}): ${res.text.slice(0, 200)}`);
+    }
+
+    const data = res.json as { embedding?: { values?: number[] } };
+    return data.embedding?.values ?? [];
+  }
+
+  async nameCluster(noteSummaries: string[]): Promise<{ name: string; summary: string }> {
+    const prompt = [
+      "Benenne diesen Themen-Cluster für ein persönliches deutsches Second Brain.",
+      "Antworte ausschließlich als JSON: {\"name\": \"2-4 Wörter\", \"summary\": \"1 kurzer Satz\"}.",
+      "",
+      "Notizen im Cluster:",
+      ...noteSummaries.slice(0, 12).map((s) => `- ${s}`),
+    ].join("\n");
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      this.model
+    )}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+
+    const res = await this.http({
+      url,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Gemini nameCluster failed (${res.status})`);
+    }
+
+    const data = res.json as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? "{}";
+    const parsed = safeParseJson<{ name?: string; summary?: string }>(text);
+    return {
+      name: parsed.name?.trim() || "Thema",
+      summary: parsed.summary?.trim() || "",
+    };
+  }
+}
+
+/**
+ * OpenAI (ChatGPT) Provider:
+ * Nutzt Chat Completions (Text + Vision für Bilder/Excalidraw-PNG) und text-embedding-3-small.
+ */
+export class OpenAIProvider implements AIProvider {
+  readonly name = "openai";
+
+  constructor(
+    private readonly apiKey: string,
+    private readonly model: string,
+    private readonly embeddingModel: string,
+    private readonly http: HttpClient
+  ) {}
+
+  async extract(input: ExtractInput): Promise<ExtractionResult> {
+    const content: Array<Record<string, unknown>> = [
+      { type: "text", text: buildExtractionPrompt(input) },
+    ];
+
+    if (input.markdownText && input.markdownText.trim()) {
+      content.push({
+        type: "text",
+        text: `\n--- NOTIZINHALT ---\n${input.markdownText.slice(0, 24000)}`,
+      });
+    }
+    if (input.binaryBase64 && input.mimeType?.startsWith("image/")) {
+      content.push({
+        type: "image_url",
+        image_url: {
+          url: `data:${input.mimeType};base64,${input.binaryBase64}`,
+        },
+      });
+    }
+
+    const res = await this.http({
+      url: "https://api.openai.com/v1/chat/completions",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        temperature: 0.1,
+        response_format: { type: "json_object" },
+        messages: [{ role: "user", content }],
+      }),
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`OpenAI extract failed (${res.status}): ${res.text.slice(0, 200)}`);
+    }
+
+    const data = res.json as { choices?: Array<{ message?: { content?: string } }> };
+    const text = data.choices?.[0]?.message?.content ?? "{}";
+    return normalizeExtraction(safeParseJson<Partial<ExtractionResult>>(text), input.path);
+  }
+
+  async embed(text: string): Promise<number[]> {
+    const res = await this.http({
+      url: "https://api.openai.com/v1/embeddings",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.embeddingModel,
+        input: text.slice(0, 8000),
+      }),
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`OpenAI embed failed (${res.status}): ${res.text.slice(0, 200)}`);
+    }
+
+    const data = res.json as { data?: Array<{ embedding?: number[] }> };
+    return data.data?.[0]?.embedding ?? [];
+  }
+
+  async nameCluster(noteSummaries: string[]): Promise<{ name: string; summary: string }> {
+    const prompt = [
+      "Benenne diesen Themen-Cluster für ein persönliches deutsches Second Brain.",
+      "Antworte ausschließlich als JSON: {\"name\": \"2-4 Wörter\", \"summary\": \"1 kurzer Satz\"}.",
+      "",
+      "Notizen im Cluster:",
+      ...noteSummaries.slice(0, 12).map((s) => `- ${s}`),
+    ].join("\n");
+
+    const res = await this.http({
+      url: "https://api.openai.com/v1/chat/completions",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        temperature: 0.2,
+        response_format: { type: "json_object" },
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`OpenAI nameCluster failed (${res.status})`);
+    }
+
+    const data = res.json as { choices?: Array<{ message?: { content?: string } }> };
+    const text = data.choices?.[0]?.message?.content ?? "{}";
+    const parsed = safeParseJson<{ name?: string; summary?: string }>(text);
+    return {
+      name: parsed.name?.trim() || "Thema",
+      summary: parsed.summary?.trim() || "",
+    };
+  }
+}
+
+/**
+ * Offline / Heuristic Fallback Provider:
+ * Ermöglicht sofortiges Testen ohne API-Key (parst Markdown-Tasks, Überschriften,
+ * einfache Wort-Vektoren).
+ */
+export class LocalFallbackProvider implements AIProvider {
+  readonly name = "local";
+
+  async extract(input: ExtractInput): Promise<ExtractionResult> {
+    const text = input.markdownText ?? "";
+    const lines = text.split(/\r?\n/);
+    const heading = lines.find((l) => /^#\s+/.test(l))?.replace(/^#\s+/, "").trim();
+    const fallbackTitle = input.path
+      .split("/")
+      .pop()
+      ?.replace(/\.excalidraw\.md$|\.md$|\.[^.]+$/i, "") || "Notiz";
+
+    const tasks = lines
+      .map((line) => {
+        const m = line.match(/^\s*[-*]\s+\[([ xX])\]\s+(.+)$/);
+        if (!m) return null;
+        const done = m[1].toLowerCase() === "x";
+        const body = m[2].trim();
+        const dateMatch = body.match(/(\d{4}-\d{2}-\d{2})/);
+        return {
+          text: body.replace(/📅\s*\d{4}-\d{2}-\d{2}/, "").trim(),
+          dueDate: dateMatch ? dateMatch[1] : null,
+          done,
+        };
+      })
+      .filter((t): t is NonNullable<typeof t> => t !== null);
+
+    const plainLines = lines
+      .filter((l) => l.trim() && !l.startsWith("#") && !l.startsWith("---") && !/^\s*[-*]\s+\[[ xX]\]/.test(l))
+      .slice(0, 2);
+
+    const tokens = (text.match(/[A-ZÄÖÜ][a-zäöüß]{3,}/g) ?? [])
+      .filter((w) => !["Diese", "Dieser", "Dieses", "Heute", "Morgen", "Nicht"].includes(w));
+    const uniqueEntities = Array.from(new Set(tokens)).slice(0, 6);
+
+    return {
+      title: heading || fallbackTitle,
+      summary: plainLines.join(" ").slice(0, 180) || `${input.kind}-Eintrag (${fallbackTitle})`,
+      transcriptOrOcr: input.kind === "note" ? null : `Anhang erkannt (${input.kind})`,
+      entities: uniqueEntities,
+      tasks,
+    };
+  }
+
+  async embed(text: string): Promise<number[]> {
+    // Deterministic 64-dim bag-of-trigrams/words hash embedding (pure JS, mobile-safe)
+    const dim = 64;
+    const vec = new Array<number>(dim).fill(0);
+    const words = text
+      .toLowerCase()
+      .replace(/[^a-zäöüß0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 3);
+
+    for (const word of words) {
+      let hash = 2166136261;
+      for (let i = 0; i < word.length; i++) {
+        hash ^= word.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      const idx = Math.abs(hash) % dim;
+      vec[idx] += 1;
+    }
+
+    const norm = Math.sqrt(vec.reduce((s, v) => s + v * v, 0)) || 1;
+    return vec.map((v) => v / norm);
+  }
+
+  async nameCluster(noteSummaries: string[]): Promise<{ name: string; summary: string }> {
+    const first = noteSummaries[0] ?? "Thema";
+    const name = first.split(":")[0].trim().slice(0, 28) || "Thema";
+    return {
+      name,
+      summary: `${noteSummaries.length} zusammengehörige Notizen.`,
+    };
+  }
+}
+
+export function createProvider(settings: BrainSettings, http: HttpClient): AIProvider {
+  if (settings.provider === "gemini" && settings.geminiApiKey.trim()) {
+    return new GeminiProvider(
+      settings.geminiApiKey.trim(),
+      settings.geminiModel,
+      settings.geminiEmbeddingModel,
+      http
+    );
+  }
+  if (settings.provider === "openai" && settings.openaiApiKey.trim()) {
+    return new OpenAIProvider(
+      settings.openaiApiKey.trim(),
+      settings.openaiModel,
+      settings.openaiEmbeddingModel,
+      http
+    );
+  }
+  return new LocalFallbackProvider();
+}

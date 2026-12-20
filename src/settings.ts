@@ -1,0 +1,129 @@
+import { App, PluginSettingTab, Setting } from "obsidian";
+import type Brain2Plugin from "./main";
+import { ProviderKind } from "./types";
+
+export class Brain2SettingTab extends PluginSettingTab {
+  constructor(app: App, private readonly plugin: Brain2Plugin) {
+    super(app, plugin);
+  }
+
+  display(): void {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    containerEl.createEl("h2", { text: "Brain2" });
+    containerEl.createEl("p", {
+      text: "Deine Notizen bleiben unangetastet. Brain2 liest still mit und pflegt ausschließlich den _brain-Ordner.",
+    });
+
+    new Setting(containerEl)
+      .setName("KI-Anbieter")
+      .setDesc(
+        "Gemini verarbeitet Text, Handschrift/Excalidraw, Fotos, Audio und Embeddings mit einem einzigen API-Key. Alternativ OpenAI (ChatGPT) oder Offline-Testmodus."
+      )
+      .addDropdown((dd) =>
+        dd
+          .addOption("gemini", "Gemini (empfohlen – multimodal + Audio)")
+          .addOption("openai", "OpenAI / ChatGPT")
+          .addOption("local", "Lokal / Offline-Modus (ohne API-Key)")
+          .setValue(this.plugin.data.settings.provider)
+          .onChange(async (value) => {
+            this.plugin.data.settings.provider = value as ProviderKind;
+            await this.plugin.saveBrainData();
+            this.display();
+          })
+      );
+
+    if (this.plugin.data.settings.provider === "gemini") {
+      new Setting(containerEl)
+        .setName("Gemini API-Key")
+        .setDesc("Von Google AI Studio (aistudio.google.com).")
+        .addText((text) => {
+          text.inputEl.type = "password";
+          text
+            .setPlaceholder("AIza…")
+            .setValue(this.plugin.data.settings.geminiApiKey)
+            .onChange(async (value) => {
+              this.plugin.data.settings.geminiApiKey = value.trim();
+              await this.plugin.saveBrainData();
+            });
+        });
+
+      new Setting(containerEl)
+        .setName("Gemini Modell")
+        .addText((text) =>
+          text
+            .setValue(this.plugin.data.settings.geminiModel)
+            .onChange(async (value) => {
+              this.plugin.data.settings.geminiModel = value.trim() || "gemini-2.5-flash";
+              await this.plugin.saveBrainData();
+            })
+        );
+    }
+
+    if (this.plugin.data.settings.provider === "openai") {
+      new Setting(containerEl)
+        .setName("OpenAI API-Key")
+        .setDesc("Dein ChatGPT / OpenAI API-Key.")
+        .addText((text) => {
+          text.inputEl.type = "password";
+          text
+            .setPlaceholder("sk-…")
+            .setValue(this.plugin.data.settings.openaiApiKey)
+            .onChange(async (value) => {
+              this.plugin.data.settings.openaiApiKey = value.trim();
+              await this.plugin.saveBrainData();
+            });
+        });
+
+      new Setting(containerEl)
+        .setName("OpenAI Modell")
+        .addText((text) =>
+          text
+            .setValue(this.plugin.data.settings.openaiModel)
+            .onChange(async (value) => {
+              this.plugin.data.settings.openaiModel = value.trim() || "gpt-4o-mini";
+              await this.plugin.saveBrainData();
+            })
+        );
+    }
+
+    new Setting(containerEl)
+      .setName("Automatisch im Hintergrund verarbeiten")
+      .setDesc("Startet erst nach kurzer Schreibpause, damit nichts beim Tippen stört.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.data.settings.autoProcess)
+          .onChange(async (value) => {
+            this.plugin.data.settings.autoProcess = value;
+            await this.plugin.saveBrainData();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Schreibpause (Sekunden)")
+      .setDesc("Wartezeit nach der letzten Änderung, bevor Brain2 still mitliest.")
+      .addSlider((slider) =>
+        slider
+          .setLimits(5, 120, 5)
+          .setValue(this.plugin.data.settings.quietDelaySeconds)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            this.plugin.data.settings.quietDelaySeconds = value;
+            await this.plugin.saveBrainData();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Jetzt aktualisieren")
+      .setDesc("Verarbeitet neue/geänderte Einträge und baut _brain/ sofort neu auf.")
+      .addButton((btn) =>
+        btn
+          .setButtonText("Jetzt verarbeiten")
+          .setCta()
+          .onClick(async () => {
+            await this.plugin.runSync(true);
+          })
+      );
+  }
+}
