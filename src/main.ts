@@ -80,7 +80,7 @@ export default class Brain2Plugin extends Plugin {
     // Quiet vault watchers: ignore _brain/ and wait for a typing pause
     const schedule = (path: string) => {
       const brainPrefix = `${this.data.settings.brainFolder.replace(/\/+$/, "")}/`;
-      if (path.startsWith(brainPrefix) || !this.data.settings.autoProcess) return;
+      if (path.startsWith(brainPrefix) || !this.isAutoProcessEnabledOnThisDevice()) return;
       this.scheduleQuietSync();
     };
 
@@ -104,6 +104,24 @@ export default class Brain2Plugin extends Plugin {
         if (file instanceof TFile) schedule(file.path);
       })
     );
+
+    // Resume persisted jobs after Obsidian restarts
+    this.app.workspace.onLayoutReady(() => {
+      if (this.data.queue.length > 0 && this.isAutoProcessEnabledOnThisDevice()) {
+        this.scheduleQuietSync();
+      }
+    });
+  }
+
+  isAutoProcessEnabledOnThisDevice(): boolean {
+    const localOverride = window.localStorage.getItem("brain2-auto-process");
+    if (localOverride === "true") return true;
+    if (localOverride === "false") return false;
+    return this.data.settings.autoProcess;
+  }
+
+  setAutoProcessOnThisDevice(enabled: boolean): void {
+    window.localStorage.setItem("brain2-auto-process", enabled ? "true" : "false");
   }
 
   onunload(): void {

@@ -89,14 +89,15 @@ export class Brain2SettingTab extends PluginSettingTab {
     }
 
     new Setting(containerEl)
-      .setName("Automatisch im Hintergrund verarbeiten")
-      .setDesc("Startet erst nach kurzer Schreibpause, damit nichts beim Tippen stört.")
+      .setName("Automatisch auf diesem Gerät verarbeiten")
+      .setDesc(
+        "Gilt nur für dieses Gerät (nicht gesynct), damit iPhone/iPad/Laptop sich beim Sync nicht in die Quere kommen. Startet erst nach kurzer Schreibpause."
+      )
       .addToggle((toggle) =>
         toggle
-          .setValue(this.plugin.data.settings.autoProcess)
+          .setValue(this.plugin.isAutoProcessEnabledOnThisDevice())
           .onChange(async (value) => {
-            this.plugin.data.settings.autoProcess = value;
-            await this.plugin.saveBrainData();
+            this.plugin.setAutoProcessOnThisDevice(value);
           })
       );
 

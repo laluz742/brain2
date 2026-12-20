@@ -272,11 +272,11 @@ export class BrainEngine {
         mimeType = "image/png";
       }
       markdownText = plainText || undefined;
-      contentHash = hashString(`${plainText}::${binaryBase64 ? binaryBase64.length : 0}::${file.mtime}`);
+      contentHash = hashString(`${plainText}::${binaryBase64 ?? ""}`);
     } else {
       binaryBase64 = await this.vault.readBinaryBase64(file.path);
       mimeType = MIME_BY_EXT[file.extension.toLowerCase()];
-      contentHash = hashString(`${file.path}::${binaryBase64.length}::${file.mtime}`);
+      contentHash = hashString(`${file.path}::${binaryBase64}`);
     }
 
     const existing = this.data.notes[file.path];

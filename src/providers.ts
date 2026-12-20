@@ -238,6 +238,11 @@ export class OpenAIProvider implements AIProvider {
           url: `data:${input.mimeType};base64,${input.binaryBase64}`,
         },
       });
+    } else if (input.mimeType?.startsWith("audio/")) {
+      content.push({
+        type: "text",
+        text: "Hinweis: Dies ist eine Audio-Sprachnotiz. Direkte Audio-Transkription wird im OpenAI-Chat-Modus nicht unterstützt (bitte Gemini wählen oder vorab transkribieren).",
+      });
     }
 
     const res = await this.http({
