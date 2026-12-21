@@ -406,8 +406,11 @@ export function buildAgentRulesMarkdown(
   nowMs: number,
   archivedProjects: Set<string> = new Set(),
   projectTags: string[] = [],
-  workFolders: string[] = ["ZWP", "precise"]
+  workFolders: string[] = ["ZWP", "precise"],
+  inboxFolder = "@inbox"
 ): string {
+  const cleanInbox = inboxFolder.replace(/^\/+|\/+$/g, "").trim() || "@inbox";
+  const cleanBrain = brainFolder.replace(/^\/+|\/+$/g, "").trim() || "_brain";
   const cleanWork = (workFolders.length > 0 ? workFolders : ["ZWP", "precise"])
     .map((f) => f.replace(/^\/+|\/+$/g, "").trim())
     .filter(Boolean);
@@ -418,6 +421,7 @@ export function buildAgentRulesMarkdown(
 
   const projectsSet = new Set<string>(projectTags);
   const tagsCount = new Map<string, number>();
+  const folderStats = new Map<string, { count: number; tags: Map<string, number> }>();
 
   for (const n of notesByPath.values()) {
     if (n.archived) continue;
@@ -430,6 +434,29 @@ export function buildAgentRulesMarkdown(
       }
       for (const g of t.tags ?? []) {
         tagsCount.set(g, (tagsCount.get(g) ?? 0) + 1);
+      }
+    }
+
+    const slashIdx = n.path.lastIndexOf("/");
+    if (slashIdx > 0) {
+      const folder = n.path.slice(0, slashIdx);
+      const lowerF = folder.toLowerCase();
+      if (
+        !lowerF.startsWith(".") &&
+        lowerF !== cleanBrain.toLowerCase() &&
+        !lowerF.startsWith(`${cleanBrain.toLowerCase()}/`) &&
+        lowerF !== cleanInbox.toLowerCase() &&
+        !lowerF.startsWith(`${cleanInbox.toLowerCase()}/`) &&
+        lowerF !== "clippings" &&
+        !lowerF.startsWith("clippings/")
+      ) {
+        const entry = folderStats.get(folder) ?? { count: 0, tags: new Map<string, number>() };
+        entry.count++;
+        for (const g of n.tags ?? []) {
+          const clean = g.trim();
+          if (clean) entry.tags.set(clean, (entry.tags.get(clean) ?? 0) + 1);
+        }
+        folderStats.set(folder, entry);
       }
     }
   }
@@ -445,20 +472,21 @@ export function buildAgentRulesMarkdown(
     `updated: ${formatIsoDate(nowMs)}`,
     "---",
     "",
-    "# Brain2 – Regeln für KI-Agenten (Beruf & Privat)",
+    "# brain² – Regeln für KI-Agenten (Beruf & Privat)",
     "",
-    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)}. Dieses Second Brain trennt sauber zwischen **Beruf** (${workListMd}) und **Privat** (alles andere außerhalb von \`${brainFolder}/\`).`,
+    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)}. Dieses Second Brain trennt sauber zwischen **Beruf** (${workListMd}) und **Privat** (alles andere außerhalb von \`${cleanBrain}/\`).`,
     "",
     "## 1. Vault-Struktur & Ablageorte (WICHTIG)",
+    `- **Inbox (\`${cleanInbox}/\`):** Standard-Eingang für schnelle Gedanken, Sprachnotizen oder unklare Themen. \`brain²\` sortiert Dateien aus \`${cleanInbox}/\` automatisch in passende **bestehende** Ordner (siehe Abschnitt 8). Bei Unsicherheit bleibt die Datei sicher in \`${cleanInbox}/\` — **niemals eigenmächtig neue Ordner erfinden ohne vorher zu fragen.**`,
     `- **Beruflich (${workListMd}):** \`ZWP/\` ist Hauptarbeit. \`precise/\` wird strukturell & visuell wie Arbeit behandelt (Projekte, Aufgaben, kühle 3D-Formen), aber im Bereich **Privat** eingegliedert.`,
-    `- **Privat (alles andere außer \`${brainFolder}/\`):** Alle übrigen Ordner und Notizen sind privat (warme Farben & runde 3D-Sphären) — z. B. Sport/Workouts (\`_wkt/\`), Familie, Liebe, Zuhause, Rezepte, Musik/Gitarre, Ziele, Urlaub.`,
+    `- **Privat (alles andere außer \`${cleanBrain}/\`):** Alle übrigen Ordner und Notizen sind privat (warme Farben & runde 3D-Sphären) — z. B. Sport/Workouts (\`_wkt/\`), Familie, Liebe, Zuhause, Rezepte, Musik/Gitarre, Ziele, Urlaub.`,
     "- **Sport & Workouts (`_wkt/`):** Eigener Hauptzweig für schnellen Zugriff am iPhone. Workoutplanung, Trainings-Ergebnisse, Zyklen, Maximalwerte (PRs) und Entwicklung direkt unter `_wkt/` ablegen.",
-    "- **Bestehende Notizen nicht blind überschreiben.** Vor dem Speichern per `brain2_search` prüfen, ob passende Notizen existieren, und per `[[Notiztitel]]` verlinken.",
+    "- **Bestehende Notizen nicht blind überschreiben.** Vor dem Speichern per `brain2_search` prüfen, ob passende Notizen existieren, und per `[[Notiztitel]]` verlinken (oder `brain2_append_note` zum Anhängen nutzen).",
     "- **Schlichte Nomenklatur (Dateinamen):**",
     "  - **Zeitbezogen** (Meetings, Workouts, Tagesnotizen, schnelle Inbox-Gedanken): `YYYY-MM-DD Kurzer Titel.md` (z. B. `2026-12-21 Jour fixe Vevin.md`, `2026-12-21 Beintraining.md`).",
     "  - **Zeitloses Wissen** (Konzepte, Rezepte, Ideen, Nachschlage-Notizen): kurzer, sprechender Titel **ohne** Datum und **ohne** Projekt-Präfix (z. B. `Spannungsfall in Revit.md`, `Südtirol Seiser Alm.md` — bei `brain2_capture` einfach `evergreen: true` setzen). Kontext kommt über Ordner, `#Tags` und `[[Links]]`.",
     "- **Kein Projekt-/Aufgaben-Zwang im Privaten:** Ideen, Rezepte, Song-Skizzen, Momente oder Trainings-Logs brauchen weder Projekt noch Aufgaben — passende `#Tags` reichen.",
-    `- **Aktuelles Briefing lesen:** Für den Tagesfokus zuerst \`${brainFolder}/Heute.md\` und \`${brainFolder}/Fokus.md\` lesen.`,
+    `- **Aktuelles Briefing lesen:** Für den Tagesfokus zuerst \`_Today.md\` (bzw. \`${cleanBrain}/Heute.md\`) und die Wochen-Synthesen \`${cleanBrain}/Synthese_Arbeit.md\` / \`${cleanBrain}/Synthese_Privat.md\` lesen.`,
     "",
     "## 2. Hinweise für Sport & weitere private Bereiche",
     "- **Sport, Workouts & Entwicklung (`_wkt/`, `#sport`, `#training`, `#zyklus`, `#pr`):**",
@@ -466,7 +494,7 @@ export function buildAgentRulesMarkdown(
     "  - Neue Einheiten per `[[Trainingszyklus ...]]` verknüpfen, damit Fortschritte & Trends über Wochen auswertbar bleiben.",
     "- **Weitere private Themen:** Familie/Tochter, Liebe, Zuhause, Rezepte, Musik/Gitarre, Ziele, Urlaub — frei nach Bedarf mit natürlichen `#Tags`.",
     "",
-    "## 3. Notiz-Vorlage für neue Einträge (`Inbox/`)",
+    `## 3. Notiz-Vorlage für neue Einträge (\`${cleanInbox}/\`)`,
     "```markdown",
     "---",
     "tags: [lebensbereich, thema]",
@@ -521,6 +549,27 @@ export function buildAgentRulesMarkdown(
   if (topTags.length > 0) {
     lines.push("## 7. Häufige #Tags im Vault", "");
     lines.push(topTags.join(" · "), "");
+  }
+
+  if (folderStats.size > 0) {
+    lines.push("## 8. Bestehende Zielordner im Vault (Dynamische Sortier-Karte)", "");
+    lines.push(
+      `Nutze diese vorhandenen Ordner beim Einsortieren aus \`${cleanInbox}/\` oder direkten Ablegen (keine neuen Ordner ohne Rückfrage anlegen):`,
+      ""
+    );
+    const sortedFolders = Array.from(folderStats.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0])
+    );
+    for (const [folder, info] of sortedFolders) {
+      const fTags = Array.from(info.tags.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 4)
+        .map(([t]) => `#${t}`);
+      lines.push(
+        `- \`${folder}/\` (${info.count} Notizen)${fTags.length ? ` — ${fTags.join(", ")}` : ""}`
+      );
+    }
+    lines.push("");
   }
 
   return lines.join("\n");

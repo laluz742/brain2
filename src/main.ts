@@ -389,6 +389,16 @@ export default class Brain2Plugin extends Plugin {
           .map((f) => f.path)
           .filter((p) => p.startsWith(prefix) && p.endsWith(".md"));
       },
+      moveInboxFile: async (fromPath: string, toPath: string): Promise<string | null> => {
+        const srcNorm = normalizePath(fromPath);
+        const dstNorm = normalizePath(toPath);
+        const srcFile = vault.getAbstractFileByPath(srcNorm);
+        if (!(srcFile instanceof TFile)) return null;
+        if (vault.getAbstractFileByPath(dstNorm)) return null;
+        await ensureParentDir(dstNorm);
+        await this.app.fileManager.renameFile(srcFile, dstNorm);
+        return dstNorm;
+      },
     };
   }
 

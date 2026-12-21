@@ -19,7 +19,7 @@ import readline from "node:readline";
 function parseArgs(argv) {
   let vaultPath = process.env.BRAIN2_VAULT_PATH || "";
   let brainFolder = process.env.BRAIN2_BRAIN_FOLDER || "_brain";
-  let inboxFolder = process.env.BRAIN2_INBOX_FOLDER || "Inbox";
+  let inboxFolder = process.env.BRAIN2_INBOX_FOLDER || "";
   let httpMode = process.env.BRAIN2_HTTP === "1" || process.env.BRAIN2_HTTP === "true";
   let host = process.env.BRAIN2_HOST || "127.0.0.1";
   let port = Number(process.env.BRAIN2_PORT || 8787);
@@ -59,6 +59,16 @@ function parseArgs(argv) {
 }
 
 const CONFIG = parseArgs(process.argv);
+
+function getActiveInboxFolder() {
+  if (CONFIG.inboxFolder) return CONFIG.inboxFolder;
+  const brainData = loadBrainIndex();
+  const fromSettings = brainData?.settings?.inboxFolder;
+  if (typeof fromSettings === "string" && fromSettings.trim()) {
+    return fromSettings.replace(/^\/+|\/+$/g, "").trim();
+  }
+  return "@inbox";
+}
 
 function ensureVaultConfigured() {
   if (!CONFIG.vaultPath) {
@@ -218,11 +228,38 @@ function handleRules() {
   ].join("\n");
 }
 
+function matchesDomainForMcp(relPath, domain, brainData) {
+  if (domain === "all") return true;
+  const lower = relPath.replace(/^\/+/, "").toLowerCase();
+  if (lower === "clippings" || lower.startsWith("clippings/")) return false;
+  const brainDir = (brainData?.settings?.brainFolder || CONFIG.brainFolder || "_brain")
+    .replace(/^\/+|\/+$/g, "")
+    .toLowerCase();
+  if (lower === brainDir || lower.startsWith(`${brainDir}/`)) return false;
+
+  const isPrecise = lower === "precise" || lower.startsWith("precise/");
+  const workFolders = (brainData?.settings?.workFolders || ["ZWP", "precise"])
+    .map((f) => String(f).replace(/^\/+|\/+$/g, "").trim().toLowerCase())
+    .filter(Boolean);
+  const inWorkFolder = workFolders.some((wf) => lower === wf || lower.startsWith(`${wf}/`));
+  const inPrivatBucket = isPrecise || !inWorkFolder;
+  return domain === "personal" ? inPrivatBucket : !inPrivatBucket;
+}
+
 function handleSearch(args) {
   ensureVaultConfigured();
   const query = String(args?.query || "").trim().toLowerCase();
-  const limit = Math.max(1, Math.min(20, Number(args?.limit) || 8));
-  if (!query) return "Bitte gib einen Suchbegriff (`query`) an.";
+  const folderFilter = args?.folder
+    ? String(args.folder).replace(/^\/+|\/+$/g, "").trim()
+    : "";
+  const domain =
+    args?.domain === "work" || args?.domain === "personal" ? args.domain : "all";
+  const limit = Math.max(1, Math.min(25, Number(args?.limit) || 8));
+
+  // Without query: list newest notes in `folder` (or entire vault)
+  if (!query) {
+    return handleListNotes({ folder: folderFilter, limit: Math.max(limit, 15) });
+  }
 
   const terms = query
     .split(/\s+/)
@@ -232,64 +269,158 @@ function handleSearch(args) {
 
   const brainData = loadBrainIndex();
   const indexedNotes = brainData?.notes || {};
-  const files = walkMarkdownFiles(CONFIG.vaultPath, CONFIG.vaultPath);
+  const edges = Array.isArray(brainData?.edges) ? brainData.edges : [];
+  const folderPrefixLower = folderFilter ? `${folderFilter.toLowerCase()}/` : "";
 
-  const scored = [];
-  for (const f of files) {
-    let content = "";
-    try {
-      content = fs.readFileSync(f.full, "utf8");
-    } catch {
-      continue;
+  const neighborsByPath = new Map();
+  for (const e of edges) {
+    if (!e?.from || !e?.to) continue;
+    if (!neighborsByPath.has(e.from)) neighborsByPath.set(e.from, []);
+    if (!neighborsByPath.has(e.to)) neighborsByPath.set(e.to, []);
+    neighborsByPath.get(e.from).push({ path: e.to, weight: e.weight || 0.5 });
+    neighborsByPath.get(e.to).push({ path: e.from, weight: e.weight || 0.5 });
+  }
+
+  const matchesScope = (relPath) => {
+    if (folderPrefixLower && !relPath.toLowerCase().startsWith(folderPrefixLower)) {
+      return false;
     }
-    const meta = indexedNotes[f.rel];
-    const title = meta?.title || path.basename(f.rel, ".md");
-    const summary = meta?.summary || "";
-    const tags = (meta?.tags || []).join(" ");
-    const entities = (meta?.entities || []).join(" ");
-    const haystackTitle = `${title} ${tags} ${entities}`.toLowerCase();
-    const haystackBody = `${summary}\n${content}`.toLowerCase();
+    return matchesDomainForMcp(relPath, domain, brainData);
+  };
+
+  const scoredByPath = new Map();
+
+  // 1. Fast Index-First pass (~1ms from data.json)
+  for (const [rel, meta] of Object.entries(indexedNotes)) {
+    if (!meta || !matchesScope(rel)) continue;
+    const title = meta.title || path.basename(rel, ".md");
+    const summary = meta.summary || "";
+    const tags = (meta.tags || []).join(" ");
+    const entities = (meta.entities || []).join(" ");
+    const tasksText = (meta.tasks || []).map((t) => t.text || "").join(" ");
+    const hayTitle = `${title} ${rel} ${tags} ${entities}`.toLowerCase();
+    const hayBody = `${summary}\n${tasksText}`.toLowerCase();
 
     let score = 0;
     for (const term of terms) {
-      if (haystackTitle.includes(term)) score += 3;
-      if (haystackBody.includes(term)) score += 1;
+      if (hayTitle.includes(term)) score += 4;
+      if (hayBody.includes(term)) score += 2;
     }
     if (score === 0) continue;
 
-    // Extract a short relevant snippet
-    let snippet = summary;
-    if (!snippet) {
-      const idx = haystackBody.indexOf(terms[0]);
-      if (idx >= 0) {
-        const start = Math.max(0, idx - 80);
-        snippet = content.slice(start, start + 240).replace(/\s+/g, " ").trim();
-      } else {
-        snippet = content.slice(0, 200).replace(/\s+/g, " ").trim();
-      }
-    }
+    const openTasks = (meta.tasks || [])
+      .filter((t) => !t.done)
+      .slice(0, 3)
+      .map((t) => t.text);
+    const linked = (neighborsByPath.get(rel) || [])
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, 3)
+      .map((n) => indexedNotes[n.path]?.title || path.basename(n.path, ".md"));
 
-    scored.push({
-      path: f.rel,
+    scoredByPath.set(rel, {
+      rel,
       title,
       score,
-      tags: meta?.tags || [],
-      snippet,
+      tags: meta.tags || [],
+      snippet: summary || (openTasks[0] ? `Aufgabe: ${openTasks[0]}` : ""),
+      openTasks,
+      linked,
     });
   }
 
-  scored.sort((a, b) => b.score - a.score);
-  const top = scored.slice(0, limit);
-  if (top.length === 0) {
-    return `Keine Treffer für „${args.query}“ im Vault gefunden.`;
+  // 2. Always include fresh files in active Inbox (even before Obsidian indexes them)
+  const activeInbox = getActiveInboxFolder();
+  const inboxFullDir = resolveInsideVault(activeInbox);
+  if (fs.existsSync(inboxFullDir) && fs.statSync(inboxFullDir).isDirectory()) {
+    for (const f of walkMarkdownFiles(inboxFullDir, CONFIG.vaultPath)) {
+      if (scoredByPath.has(f.rel) || !matchesScope(f.rel)) continue;
+      let content = "";
+      try {
+        content = fs.readFileSync(f.full, "utf8");
+      } catch {
+        continue;
+      }
+      const title = path.basename(f.rel, ".md");
+      const hay = `${title}\n${content}`.toLowerCase();
+      let score = 0;
+      for (const term of terms) {
+        if (title.toLowerCase().includes(term)) score += 4;
+        if (hay.includes(term)) score += 2;
+      }
+      if (score === 0) continue;
+      const idx = hay.indexOf(terms[0]);
+      const snippet =
+        idx >= 0
+          ? content.slice(Math.max(0, idx - 60), idx + 140).replace(/\s+/g, " ").trim()
+          : content.slice(0, 160).replace(/\s+/g, " ").trim();
+      scoredByPath.set(f.rel, {
+        rel: f.rel,
+        title,
+        score,
+        tags: [],
+        snippet,
+        openTasks: [],
+        linked: [],
+      });
+    }
   }
 
-  return top
-    .map((item, i) => {
-      const tagStr = item.tags.length ? ` (${item.tags.map((t) => `#${t}`).join(" ")})` : "";
-      return `${i + 1}. **${item.title}**${tagStr}\n   Pfad: \`${item.path}\`\n   ${item.snippet}`;
+  // 3. Full-text disk fallback ONLY if index + inbox yielded fewer than `limit` hits
+  if (scoredByPath.size < limit) {
+    const startDir = folderFilter ? resolveInsideVault(folderFilter) : CONFIG.vaultPath;
+    if (fs.existsSync(startDir) && fs.statSync(startDir).isDirectory()) {
+      for (const f of walkMarkdownFiles(startDir, CONFIG.vaultPath)) {
+        if (scoredByPath.has(f.rel) || !matchesScope(f.rel)) continue;
+        let content = "";
+        try {
+          content = fs.readFileSync(f.full, "utf8");
+        } catch {
+          continue;
+        }
+        const meta = indexedNotes[f.rel];
+        const title = meta?.title || path.basename(f.rel, ".md");
+        const hayBody = content.toLowerCase();
+        let score = 0;
+        for (const term of terms) {
+          if (title.toLowerCase().includes(term)) score += 3;
+          if (hayBody.includes(term)) score += 1;
+        }
+        if (score === 0) continue;
+        const idx = hayBody.indexOf(terms[0]);
+        const snippet =
+          meta?.summary ||
+          (idx >= 0
+            ? content.slice(Math.max(0, idx - 60), idx + 140).replace(/\s+/g, " ").trim()
+            : "");
+        scoredByPath.set(f.rel, {
+          rel: f.rel,
+          title,
+          score,
+          tags: meta?.tags || [],
+          snippet,
+          openTasks: [],
+          linked: [],
+        });
+      }
+    }
+  }
+
+  const scored = Array.from(scoredByPath.values()).sort((a, b) => b.score - a.score);
+  if (scored.length === 0) {
+    return `Keine Treffer für „${args.query}“ gefunden.`;
+  }
+
+  return scored
+    .slice(0, limit)
+    .map((s) => {
+      const tagStr = s.tags.length ? ` [${s.tags.map((t) => `#${t}`).join(" ")}]` : "";
+      const extras = [];
+      if (s.snippet) extras.push(`  ${s.snippet}`);
+      if (s.openTasks.length) extras.push(`  Offen: ${s.openTasks.join(" · ")}`);
+      if (s.linked.length) extras.push(`  Verknüpft: ${s.linked.map((l) => `[[${l}]]`).join(", ")}`);
+      return `- **${s.title}** (\`${s.rel}\`)${tagStr}${extras.length ? `\n${extras.join("\n")}` : ""}`;
     })
-    .join("\n\n");
+    .join("\n");
 }
 
 function handleCapture(args) {
@@ -309,7 +440,7 @@ function handleCapture(args) {
   const source = args?.source ? String(args.source).trim() : "agent";
   const folder = args?.folder
     ? String(args.folder).replace(/^\/+|\/+$/g, "")
-    : CONFIG.inboxFolder;
+    : getActiveInboxFolder();
   const links = Array.isArray(args?.links)
     ? args.links.map((l) => String(l).trim()).filter(Boolean)
     : [];
@@ -555,26 +686,20 @@ function handleAppendNote(args) {
 
 const TOOLS = [
   {
-    name: "brain2_rules",
-    description:
-      "Liest _brain/AGENT_RULES.md mit aktiven Clustern, Projekten, häufigen #Tags und dem Brain2-Format.",
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
     name: "brain2_briefing",
     description:
-      "Liest dein aktuelles brain²-Tagesbriefing (_Today.md / Heute.md) sowie die getrennten 14-Tage-Wochen-Synthesen für Arbeit und Privat.",
+      "Liest dein aktuelles brain²-Tagesbriefing (_Today.md) sowie die getrennten 14-Tage-Wochen-Synthesen für Arbeit und Privat.",
     inputSchema: {
       type: "object",
       properties: {
         domain: {
           type: "string",
           enum: ["all", "work", "personal"],
-          description: "Bereich für die Wochen-Synthese: all (Arbeit & Privat), work (nur Arbeit), personal (nur Privat).",
+          description: "Bereich: all (Arbeit & Privat), work (nur Arbeit), personal (nur Privat).",
         },
         include_synthesis: {
           type: "boolean",
-          description: "Ob die Wochen-Synthese(n) angehängt werden sollen (Standard: true).",
+          description: "Ob Wochen-Synthese(n) angehängt werden sollen (Standard: true).",
         },
       },
     },
@@ -582,14 +707,25 @@ const TOOLS = [
   {
     name: "brain2_search",
     description:
-      "Durchsucht deinen Obsidian-Vault (Notizen, Zusammenfassungen, Entitäten & #Tags) nach relevanten Bausteinen.",
+      "Blitzschnelle Suche im brain²-Index (Titel, Zusammenfassungen, #Tags, Aufgaben & verknüpfte Graph-Nachbarn). Ohne query listet es die neuesten Notizen in einem Ordner (z. B. @inbox oder _wkt).",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Suchbegriffe oder Thema" },
+        query: {
+          type: "string",
+          description: "Suchbegriffe/Thema (leer lassen, um neueste Notizen im Ordner aufzulisten)",
+        },
+        domain: {
+          type: "string",
+          enum: ["all", "work", "personal"],
+          description: "Optionaler Bereichsfilter (Standard: all)",
+        },
+        folder: {
+          type: "string",
+          description: "Optionaler Ordnerfilter (z. B. @inbox, _wkt, ZWP)",
+        },
         limit: { type: "number", description: "Maximale Trefferzahl (Standard: 8)" },
       },
-      required: ["query"],
     },
   },
   {
@@ -610,7 +746,7 @@ const TOOLS = [
   {
     name: "brain2_capture",
     description:
-      "Speichert strukturierte Erkenntnisse, Chat-Zusammenfassungen und Aufgaben als neue Markdown-Notiz in Inbox/ (überschreibt nie bestehende Notizen).",
+      "Speichert eine neue Notiz (inkl. optionaler Aufgaben & [[Links]]) direkt in @inbox/ — brain² sortiert sie danach automatisch in den passenden Ordner.",
     inputSchema: {
       type: "object",
       properties: {
@@ -627,8 +763,8 @@ const TOOLS = [
           enum: ["active", "reference", "archived"],
           description: "active (eigene Gedanken), reference (externe Quelle), archived",
         },
-        source: { type: "string", description: "Herkunft, z. B. claude, antigravity, chatgpt" },
-        folder: { type: "string", description: "Zielordner im Vault (Standard: Inbox)" },
+        source: { type: "string", description: "Herkunft, z. B. dot, chatgpt" },
+        folder: { type: "string", description: "Optionaler Zielordner (Standard: @inbox)" },
         links: {
           type: "array",
           items: { type: "string" },
@@ -657,10 +793,53 @@ const TOOLS = [
         evergreen: {
           type: "boolean",
           description:
-            "true für zeitloses Wissen/Konzepte/Rezepte (Dateiname ohne YYYY-MM-DD); false/weggelassen für zeitbezogene Notizen/Meetings/Workouts (mit YYYY-MM-DD).",
+            "true für zeitloses Wissen/Listen/Rezepte (Dateiname ohne YYYY-MM-DD); false für zeitbezogene Notizen/Meetings/Workouts (mit YYYY-MM-DD).",
         },
       },
       required: ["title", "content"],
+    },
+  },
+  {
+    name: "brain2_append_note",
+    description:
+      "Hängt neuen Text, eine Zwischenüberschrift und/oder Aufgaben sicher am Ende einer bestehenden Notiz an (z. B. Watchlist, Einkaufsliste, Trainingszyklus).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        note_path: {
+          type: "string",
+          description: "Relativer Pfad zur bestehenden Notiz (z. B. Watchlist.md oder _wkt/Trainingszyklus.md)",
+        },
+        heading: {
+          type: "string",
+          description: "Optionale Überschrift für den angehängten Abschnitt (z. B. 2026-12-21)",
+        },
+        content: {
+          type: "string",
+          description: "Markdown-Text, der angehängt werden soll",
+        },
+        tasks: {
+          type: "array",
+          description: "Optionale neue Aufgaben",
+          items: {
+            oneOf: [
+              { type: "string" },
+              {
+                type: "object",
+                properties: {
+                  text: { type: "string" },
+                  priority: { type: "string", enum: ["high", "medium", "low", "hoch", "mittel", "niedrig"] },
+                  project: { type: "string" },
+                  due_date: { type: "string", description: "YYYY-MM-DD" },
+                  tags: { type: "array", items: { type: "string" } },
+                },
+                required: ["text"],
+              },
+            ],
+          },
+        },
+      },
+      required: ["note_path"],
     },
   },
   {
@@ -685,11 +864,11 @@ const TOOLS = [
       properties: {
         source_path: {
           type: "string",
-          description: "Aktueller relativer Pfad der Notiz im Vault (z. B. Inbox/2026-12-21 Idee.md)",
+          description: "Aktueller relativer Pfad der Notiz im Vault",
         },
         target_path: {
           type: "string",
-          description: "Neuer relativer Pfad im Vault (z. B. ZWP/Vevin/Electrical Pane UX.md)",
+          description: "Neuer relativer Pfad im Vault",
         },
       },
       required: ["source_path", "target_path"],
@@ -710,81 +889,18 @@ const TOOLS = [
       required: ["note_path"],
     },
   },
-  {
-    name: "brain2_list_notes",
-    description:
-      "Listet Markdown-Notizen in einem Ordner (z. B. Inbox, _wkt, ZWP) oder im gesamten Vault auf, sortiert nach letzter Änderung.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        folder: {
-          type: "string",
-          description: "Optionaler Ordner im Vault (z. B. Inbox, _wkt, ZWP). Leer lassen für gesamten Vault.",
-        },
-        limit: {
-          type: "number",
-          description: "Maximale Anzahl (Standard: 25, max. 100).",
-        },
-      },
-    },
-  },
-  {
-    name: "brain2_append_note",
-    description:
-      "Hängt neuen Text, eine Zwischenüberschrift und/oder Aufgaben sicher am Ende einer bestehenden Markdown-Notiz an (überschreibt nichts).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        note_path: {
-          type: "string",
-          description: "Relativer Pfad zur bestehenden Notiz (z. B. _wkt/Trainingszyklus.md)",
-        },
-        heading: {
-          type: "string",
-          description: "Optionale Überschrift für den angehängten Abschnitt (z. B. 2026-12-21)",
-        },
-        content: {
-          type: "string",
-          description: "Markdown-Text, der angehängt werden soll",
-        },
-        tasks: {
-          type: "array",
-          description: "Optionale neue Aufgaben (Text oder Objekt mit text, priority, project, due_date, tags)",
-          items: {
-            oneOf: [
-              { type: "string" },
-              {
-                type: "object",
-                properties: {
-                  text: { type: "string" },
-                  priority: { type: "string", enum: ["high", "medium", "low", "hoch", "mittel", "niedrig"] },
-                  project: { type: "string" },
-                  due_date: { type: "string", description: "YYYY-MM-DD" },
-                  tags: { type: "array", items: { type: "string" } },
-                },
-                required: ["text"],
-              },
-            ],
-          },
-        },
-      },
-      required: ["note_path"],
-    },
-  },
 ];
 
 const MCP_INSTRUCTIONS =
-  "Persönliches brain² Second Brain (Obsidian). Rufe vor dem Speichern immer zuerst brain2_rules auf (Ordnerstruktur: Arbeit unter ZWP/, Sport unter _wkt/, precise/, Privat; Nomenklatur & Aufgaben-Syntax). Nutze brain2_briefing für Tagesüberblick & Wochen-Synthesen (Arbeit/Privat), brain2_list_notes + brain2_search + brain2_read_note zum Stöbern & Erinnern, brain2_capture / brain2_append_note zum Erfassen, brain2_complete_task zum Abhaken, brain2_move_note zum Umbenennen/Verschieben und brain2_trash_note zum sicheren Löschen in .trash/.";
+  "Persönliches brain² Second Brain (Obsidian). Neue Notizen einfach mit 1 Aufruf via brain2_capture nach @inbox/ speichern (brain² sortiert sie automatisch in bestehende Ordner: ZWP/, precise/, _wkt/, Privat). Zeitbezogen: YYYY-MM-DD Titel; zeitloses Wissen/Listen: evergreen:true ohne Datum/Präfix. Bei laufenden Listen (Watchlist, Einkauf, Trainingszyklus) zuerst kurz brain2_search prüfen und per brain2_append_note anhängen statt neue Datei anzulegen. Für Briefing: brain2_briefing; zum Stöbern/Erinnern: brain2_search (auch ohne query mit folder) + brain2_read_note.";
 
 const TOOLS_WITH_HINTS = TOOLS.map((t) => ({
   ...t,
   annotations: {
     readOnlyHint:
-      t.name === "brain2_rules" ||
       t.name === "brain2_briefing" ||
       t.name === "brain2_search" ||
-      t.name === "brain2_read_note" ||
-      t.name === "brain2_list_notes",
+      t.name === "brain2_read_note",
     destructiveHint: t.name === "brain2_trash_note",
   },
 }));

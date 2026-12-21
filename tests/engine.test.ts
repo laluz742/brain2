@@ -463,4 +463,47 @@ describe("Brain2 Core Engine", () => {
     expect(merged[1].assignee).toBeNull();
     expect(merged[1].waiting).toBe(false);
   });
+
+  it("dynamically sorts @inbox notes into existing folders and leaves unsure notes safely in @inbox", async () => {
+    const { pickDynamicFolderForInboxNote } = await import("../src/engine");
+    const now = Date.parse("2026-12-21T12:00:00Z");
+    const mk = (
+      path: string,
+      title: string,
+      embedding: number[],
+      tags: string[] = []
+    ): IndexedNote => ({
+      path,
+      kind: "note",
+      mtime: now,
+      contentHash: path,
+      title,
+      summary: title,
+      transcriptOrOcr: null,
+      entities: [],
+      tags,
+      tasks: [],
+      explicitLinks: [],
+      embedding,
+      processedAt: now,
+    });
+
+    const existing = [
+      mk("ZWP/Vevin/Playbook.md", "Vevin Playbook", [1, 0, 0], ["Vevin", "Revit"]),
+      mk("_wkt/Zyklus.md", "Trainingszyklus", [0, 1, 0], ["sport"]),
+      mk("Privat/Rezepte/Pasta.md", "Pasta Rezept", [0, 0, 1], ["rezept"]),
+    ];
+
+    // 1. Direct sport match -> _wkt
+    const sportInbox = mk("@inbox/2026-12-21 Beintraining.md", "Kniebeugen 4x5", [0.1, 0.2, 0.1], ["sport"]);
+    expect(pickDynamicFolderForInboxNote(sportInbox, existing, "@inbox", "_brain")).toBe("_wkt");
+
+    // 2. Dynamic embedding centroid match -> Privat/Rezepte (no explicit tag needed!)
+    const recipeInbox = mk("@inbox/Lasagne.md", "Lasagne Idee", [0.02, 0.01, 0.99], []);
+    expect(pickDynamicFolderForInboxNote(recipeInbox, existing, "@inbox", "_brain")).toBe("Privat/Rezepte");
+
+    // 3. Unsure / brand-new topic -> returns null so it stays safely in @inbox
+    const unsureInbox = mk("@inbox/Steuer.md", "Steuererklärung", [0.57, 0.57, 0.57], []);
+    expect(pickDynamicFolderForInboxNote(unsureInbox, existing, "@inbox", "_brain")).toBeNull();
+  });
 });

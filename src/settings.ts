@@ -184,6 +184,36 @@ export class Brain2SettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Inbox-Ordner")
+      .setDesc(
+        "Eingangsordner, in den du (oder dein Dot) schnelle Notizen, Fotos & Ideen wirfst (Standard: @inbox)."
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("@inbox")
+          .setValue(this.plugin.data.settings.inboxFolder || "@inbox")
+          .onChange(async (value) => {
+            this.plugin.data.settings.inboxFolder =
+              value.replace(/^\/+|\/+$/g, "").trim() || "@inbox";
+            await this.plugin.saveBrainData();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Inbox automatisch einsortieren")
+      .setDesc(
+        "Sortiert Dateien ausschließlich aus deinem Inbox-Ordner dynamisch in passende bestehende Ordner deines Vaults. Bei Unsicherheit bleibt die Datei sicher in der Inbox; neue Ordner werden nie eigenmächtig erfunden."
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.data.settings.autoSortInbox !== false)
+          .onChange(async (value) => {
+            this.plugin.data.settings.autoSortInbox = value;
+            await this.plugin.saveBrainData();
+          })
+      );
+
+    new Setting(containerEl)
       .setName("Ansicht & Verbindung")
       .setDesc("Öffnet den 3D-Graph direkt (falls deine linke Obsidian-Leiste ausgeblendet ist) oder prüft deinen API-Key.")
       .addButton((btn) =>

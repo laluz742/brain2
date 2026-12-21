@@ -1,5 +1,6 @@
 import {
   buildGraphEdges,
+  cosineSimilarity,
   detectCommunities,
   matchStableClusters,
 } from "./graph";
@@ -41,6 +42,7 @@ export interface VaultBridge {
   writeBrainFile(path: string, content: string): Promise<void>;
   deleteBrainFile(path: string): Promise<void>;
   listBrainClusterFiles(clusterDir: string): string[];
+  moveInboxFile?(fromPath: string, toPath: string): Promise<string | null>;
 }
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
@@ -466,7 +468,55 @@ export class BrainEngine {
     return true;
   }
 
+  private async autoSortInboxNotes(): Promise<void> {
+    if (this.data.settings.autoSortInbox === false) return;
+    if (!this.vault.moveInboxFile) return;
+
+    const inboxDir = (this.data.settings.inboxFolder || "@inbox")
+      .replace(/^\/+|\/+$/g, "")
+      .trim();
+    if (!inboxDir) return;
+    const inboxPrefix = `${inboxDir.toLowerCase()}/`;
+    const brainDir = (this.data.settings.brainFolder || "_brain")
+      .replace(/^\/+|\/+$/g, "")
+      .trim();
+
+    const allNotes = Object.values(this.data.notes);
+    const inboxNotes = allNotes.filter((n) => n.path.toLowerCase().startsWith(inboxPrefix));
+    if (inboxNotes.length === 0) return;
+
+    const existingOutsideInbox = allNotes.filter(
+      (n) => !n.path.toLowerCase().startsWith(inboxPrefix)
+    );
+    if (existingOutsideInbox.length === 0) return;
+
+    for (const note of inboxNotes) {
+      const targetFolder = pickDynamicFolderForInboxNote(
+        note,
+        existingOutsideInbox,
+        inboxDir,
+        brainDir
+      );
+      if (!targetFolder) continue;
+
+      const fileName = note.path.split("/").pop();
+      if (!fileName) continue;
+      const targetPath = `${targetFolder}/${fileName}`;
+      if (this.vault.exists(targetPath)) continue;
+
+      const movedPath = await this.vault.moveInboxFile(note.path, targetPath);
+      if (!movedPath || movedPath === note.path) continue;
+
+      const oldPath = note.path;
+      delete this.data.notes[oldPath];
+      note.path = movedPath;
+      this.data.notes[movedPath] = note;
+      existingOutsideInbox.push(note);
+    }
+  }
+
   async rebuildGraphAndBrain(nowMs: number = Date.now()): Promise<void> {
+    await this.autoSortInboxNotes();
     const notes = Object.values(this.data.notes);
     const notesByPath = new Map(notes.map((n) => [n.path, n]));
 
@@ -577,7 +627,8 @@ export class BrainEngine {
       nowMs,
       archivedProjectsSet,
       this.data.settings.projectTags ?? [],
-      this.data.settings.workFolders ?? ["ZWP", "precise"]
+      this.data.settings.workFolders ?? ["ZWP", "precise"],
+      this.data.settings.inboxFolder || "@inbox"
     );
     await this.vault.writeBrainFile(`${brainDir}/AGENT_RULES.md`, agentRulesMd);
 
@@ -596,4 +647,125 @@ export class BrainEngine {
       }
     }
   }
+}
+
+/**
+ * Dynamically picks the best existing vault folder for a note currently in `inboxFolder`.
+ * Never invents new folders; returns null if no existing folder is a confident match.
+ */
+export function pickDynamicFolderForInboxNote(
+  note: IndexedNote,
+  existingNotes: IndexedNote[],
+  inboxFolder = "@inbox",
+  brainFolder = "_brain"
+): string | null {
+  const cleanInbox = inboxFolder.replace(/^\/+|\/+$/g, "").trim().toLowerCase();
+  const cleanBrain = brainFolder.replace(/^\/+|\/+$/g, "").trim().toLowerCase();
+
+  const folderBuckets = new Map<
+    string,
+    { embeddings: number[][]; tags: Set<string>; leafLower: string }
+  >();
+
+  for (const existing of existingNotes) {
+    const slashIdx = existing.path.lastIndexOf("/");
+    if (slashIdx <= 0) continue;
+    const folder = existing.path.slice(0, slashIdx);
+    const lowerF = folder.toLowerCase();
+    if (
+      lowerF.startsWith(".") ||
+      lowerF === cleanBrain ||
+      lowerF.startsWith(`${cleanBrain}/`) ||
+      lowerF === cleanInbox ||
+      lowerF.startsWith(`${cleanInbox}/`) ||
+      lowerF === "clippings" ||
+      lowerF.startsWith("clippings/")
+    ) {
+      continue;
+    }
+
+    const leafLower = (folder.split("/").pop() || folder).toLowerCase();
+    let bucket = folderBuckets.get(folder);
+    if (!bucket) {
+      bucket = { embeddings: [], tags: new Set<string>(), leafLower };
+      folderBuckets.set(folder, bucket);
+    }
+    if (existing.embedding && existing.embedding.length > 0) {
+      bucket.embeddings.push(existing.embedding);
+    }
+    for (const t of existing.tags ?? []) {
+      const k = t.trim().toLowerCase();
+      if (k) bucket.tags.add(k);
+    }
+  }
+
+  if (folderBuckets.size === 0) return null;
+
+  // Stage 1: Deterministic signal (exact tag / project / sport keyword matching an existing folder)
+  const noteSignals = new Set<string>();
+  for (const t of note.tags ?? []) noteSignals.add(t.trim().toLowerCase());
+  for (const e of note.entities ?? []) noteSignals.add(e.trim().toLowerCase());
+  for (const task of note.tasks ?? []) {
+    if (task.project) noteSignals.add(task.project.trim().toLowerCase());
+    for (const t of task.tags ?? []) noteSignals.add(t.trim().toLowerCase());
+  }
+  const titleWords = `${note.title} ${note.summary}`.toLowerCase();
+
+  const directMatches: string[] = [];
+  for (const [folder, bucket] of folderBuckets.entries()) {
+    const leaf = bucket.leafLower;
+    if (leaf === "_wkt") {
+      if (
+        noteSignals.has("sport") ||
+        noteSignals.has("workout") ||
+        noteSignals.has("training") ||
+        /\b(workout|training|kniebeugen|bankdrücken|kreuzheben|pr\b|sätze)\b/i.test(titleWords)
+      ) {
+        directMatches.push(folder);
+      }
+      continue;
+    }
+    if (leaf.length >= 3 && noteSignals.has(leaf)) {
+      directMatches.push(folder);
+    }
+  }
+  if (directMatches.length === 1) {
+    return directMatches[0];
+  }
+
+  // Stage 2: Dynamic embedding centroid similarity across all existing folders
+  if (!note.embedding || note.embedding.length === 0) return null;
+  const dim = note.embedding.length;
+
+  const scored: Array<{ folder: string; score: number }> = [];
+  for (const [folder, bucket] of folderBuckets.entries()) {
+    const matchingDim = bucket.embeddings.filter((v) => v.length === dim);
+    if (matchingDim.length === 0) continue;
+
+    const centroid = new Array<number>(dim).fill(0);
+    for (const vec of matchingDim) {
+      for (let i = 0; i < dim; i++) centroid[i] += vec[i];
+    }
+    for (let i = 0; i < dim; i++) centroid[i] /= matchingDim.length;
+
+    let sim = cosineSimilarity(note.embedding, centroid);
+    let tagOverlap = 0;
+    for (const t of note.tags ?? []) {
+      if (bucket.tags.has(t.trim().toLowerCase())) tagOverlap++;
+    }
+    if (tagOverlap > 0) sim += Math.min(0.06, tagOverlap * 0.03);
+    scored.push({ folder, score: sim });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  if (scored.length === 0) return null;
+
+  const best = scored[0];
+  const second = scored[1];
+  const clearMargin = !second || best.score - second.score >= 0.04;
+  if (best.score >= 0.62 && clearMargin) {
+    return best.folder;
+  }
+
+  return null;
 }

@@ -92,6 +92,8 @@ export interface BrainSettings {
   openaiModel: string;
   openaiEmbeddingModel: string;
   brainFolder: string;
+  inboxFolder: string;
+  autoSortInbox: boolean;
   autoProcess: boolean;
   quietDelaySeconds: number;
   similarityThreshold: number;
@@ -136,6 +138,8 @@ export const DEFAULT_SETTINGS: BrainSettings = {
   openaiModel: "gpt-4o-mini",
   openaiEmbeddingModel: "text-embedding-3-small",
   brainFolder: "_brain",
+  inboxFolder: "@inbox",
+  autoSortInbox: true,
   autoProcess: true,
   quietDelaySeconds: 20,
   similarityThreshold: 0.62,
