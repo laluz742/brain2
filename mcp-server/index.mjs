@@ -128,7 +128,8 @@ function handleBriefing(args) {
   const includeSynthesis = args?.include_synthesis !== false;
   const parts = [];
 
-  const heute = readTextIfExists(`${CONFIG.brainFolder}/Heute.md`);
+  const heute =
+    readTextIfExists("_Today.md") ?? readTextIfExists(`${CONFIG.brainFolder}/Heute.md`);
   if (heute) parts.push(heute.trim());
 
   const fokus = readTextIfExists(`${CONFIG.brainFolder}/Fokus.md`);

@@ -168,6 +168,22 @@ export class Brain2SettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Brain-Ordner (Systemdateien)")
+      .setDesc(
+        "Ordner für Fokus.md, Aufgaben.md, Cluster & AGENT_RULES.md (Standard: _brain). Tipp: Mit „zz_brain“ oder „Ω_brain“ rutscht der Ordner in Obsidian ganz nach unten unter ZWP. (_Today.md liegt immer ganz oben im Hauptordner.)"
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("zz_brain")
+          .setValue(this.plugin.data.settings.brainFolder || "_brain")
+          .onChange(async (value) => {
+            this.plugin.data.settings.brainFolder =
+              value.replace(/^\/+|\/+$/g, "").trim() || "_brain";
+            await this.plugin.saveBrainData();
+          })
+      );
+
+    new Setting(containerEl)
       .setName("Ansicht & Verbindung")
       .setDesc("Öffnet den 3D-Graph direkt (falls deine linke Obsidian-Leiste ausgeblendet ist) oder prüft deinen API-Key.")
       .addButton((btn) =>

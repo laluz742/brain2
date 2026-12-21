@@ -211,11 +211,14 @@ export function classifyFile(
   allPathsSet: Set<string>
 ): NoteKind | null {
   const prefix = `${brainFolder.replace(/\/+$/, "")}/`;
-  if (file.path.startsWith(prefix) || file.path.startsWith(".obsidian/")) {
+  const lower = file.path.toLowerCase();
+  if (
+    file.path.startsWith(prefix) ||
+    file.path.startsWith(".obsidian/") ||
+    lower === "_today.md"
+  ) {
     return null;
   }
-
-  const lower = file.path.toLowerCase();
   if (lower.endsWith(".excalidraw.md")) {
     return "excalidraw";
   }
@@ -564,6 +567,7 @@ export class BrainEngine {
       archivedPathsSet,
       archivedProjectsSet
     );
+    await this.vault.writeBrainFile("_Today.md", heuteMd);
     await this.vault.writeBrainFile(`${brainDir}/Heute.md`, heuteMd);
 
     const agentRulesMd = buildAgentRulesMarkdown(

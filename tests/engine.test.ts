@@ -104,11 +104,12 @@ describe("Brain2 Core Engine", () => {
     expect(res.failed).toBe(0);
     expect(res.clusters).toBeGreaterThanOrEqual(1);
 
-    // Guarantee: ONLY _brain/ files were written
+    // Guarantee: ONLY _brain/ files and root _Today.md were written
     expect(writtenPaths.length).toBeGreaterThanOrEqual(3);
     for (const p of writtenPaths) {
-      expect(p.startsWith("_brain/")).toBe(true);
+      expect(p.startsWith("_brain/") || p === "_Today.md").toBe(true);
     }
+    expect(files.has("_Today.md")).toBe(true);
 
     // Verify AGENT_RULES.md is generated and documents ZWP/ & precise/ vs Privat
     const rulesRaw = files.get("_brain/AGENT_RULES.md")?.content ?? "";

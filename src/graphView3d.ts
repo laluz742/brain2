@@ -2807,11 +2807,10 @@ export class Brain2GraphView extends ItemView {
 
     const openHeuteBtn = headActions.createEl("button", {
       cls: "brain2-btn",
-      text: "_brain/Heute.md öffnen",
+      text: "_Today.md öffnen",
     });
     openHeuteBtn.addEventListener("click", async () => {
-      const brainDir = this.plugin.data.settings.brainFolder.replace(/\/+$/, "");
-      await this.app.workspace.openLinkText(`${brainDir}/Heute.md`, "", false);
+      await this.app.workspace.openLinkText("_Today.md", "", false);
     });
 
     // 0. Topic / Project-Start Explorer ("Was weiß ich schon zu …?")
