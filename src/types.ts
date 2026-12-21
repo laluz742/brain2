@@ -84,11 +84,20 @@ export interface BrainSettings {
   maxRelatedPerNote: number;
 }
 
+export interface SavedAssociation {
+  id: string;
+  from: string; // note path
+  to: string; // note path
+  reason: string;
+  createdAt: number;
+}
+
 export interface BrainPersistedData {
   settings: BrainSettings;
   notes: Record<string, IndexedNote>;
   clusters: ClusterInfo[];
   edges: GraphEdge[];
+  savedAssociations: SavedAssociation[];
   queue: PendingJob[];
   lastClusteredAt: number;
 }

@@ -84,6 +84,7 @@ describe("Brain2 Core Engine", () => {
       notes: {},
       clusters: [],
       edges: [],
+      savedAssociations: [],
       queue: [],
       lastClusteredAt: 0,
     };
@@ -229,5 +230,42 @@ describe("Brain2 Core Engine", () => {
     const atlasMatch = matched.find((m) => m.notePaths.includes("a.md"));
     expect(atlasMatch?.id).toBe("stable-1");
     expect(atlasMatch?.existingName).toBe("Projekt Atlas");
+  });
+
+  it("builds a task ego-graph with saved associations and shared-tag context", async () => {
+    const { buildTaskSubgraph } = await import("../src/graph");
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    const mk = (path: string, title: string, summary: string, entities: string[]): IndexedNote => ({
+      path,
+      kind: "note",
+      mtime: now,
+      contentHash: path,
+      title,
+      summary,
+      transcriptOrOcr: null,
+      entities,
+      tasks: [],
+      explicitLinks: [],
+      embedding: [1, 0],
+      processedAt: now,
+    });
+
+    const n1 = mk("src.md", "Meeting ZWP", "Verteiler Abstimmung", ["ZWP"]);
+    const n2 = mk("linked.md", "Schaltplan", "Direkte Assoziation", ["Plan"]);
+    const n3 = mk("tagmatch.md", "Revit Leitfaden", "Hinweise zu Revit und Verteiler", ["Revit"]);
+
+    const edges = buildGraphEdges([n1, n2, n3], 0.99, 2, [
+      { id: "a1", from: "src.md", to: "linked.md", reason: "Wichtiger Schaltplan", createdAt: now },
+    ]);
+
+    const sub = buildTaskSubgraph(
+      "src.md",
+      { text: "Verteiler prüfen", dueDate: "2026-12-24", done: false, tags: ["revit"], project: "ZWP" },
+      new Map([n1, n2, n3].map((n) => [n.path, n])),
+      edges
+    );
+
+    expect(sub.innerRing.some((r) => r.path === "linked.md" && r.isManual)).toBe(true);
+    expect(sub.innerRing.some((r) => r.path === "tagmatch.md")).toBe(true);
   });
 });

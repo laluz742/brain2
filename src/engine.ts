@@ -359,7 +359,8 @@ export class BrainEngine {
     const edges = buildGraphEdges(
       notes,
       this.data.settings.similarityThreshold,
-      this.data.settings.maxRelatedPerNote
+      this.data.settings.maxRelatedPerNote,
+      this.data.savedAssociations ?? []
     );
 
     const communities = detectCommunities(notes, edges);

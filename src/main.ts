@@ -161,6 +161,7 @@ export default class Brain2Plugin extends Plugin {
       notes: raw?.notes ?? {},
       clusters: raw?.clusters ?? [],
       edges: raw?.edges ?? [],
+      savedAssociations: raw?.savedAssociations ?? [],
       queue: raw?.queue ?? [],
       lastClusteredAt: raw?.lastClusteredAt ?? 0,
     };
@@ -353,6 +354,75 @@ export default class Brain2Plugin extends Plugin {
     task.done = !task.done;
     await this.saveBrainData();
     this.refreshOpenGraphViews();
+  }
+
+  async saveAssociation(fromPath: string, toPath: string, reason: string): Promise<void> {
+    if (!fromPath || !toPath || fromPath === toPath) return;
+    if (!this.data.savedAssociations) this.data.savedAssociations = [];
+
+    const existing = this.data.savedAssociations.find(
+      (a) =>
+        (a.from === fromPath && a.to === toPath) ||
+        (a.from === toPath && a.to === fromPath)
+    );
+    const cleanReason = reason.trim() || "Gespeicherte Assoziation";
+    if (existing) {
+      existing.reason = cleanReason;
+    } else {
+      this.data.savedAssociations.push({
+        id: `assoc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        from: fromPath,
+        to: toPath,
+        reason: cleanReason,
+        createdAt: Date.now(),
+      });
+    }
+
+    // Update live edges immediately
+    const existingEdge = this.data.edges.find(
+      (e) =>
+        (e.from === fromPath && e.to === toPath) ||
+        (e.from === toPath && e.to === fromPath)
+    );
+    if (existingEdge) {
+      existingEdge.type = "manual";
+      existingEdge.weight = 1.0;
+      existingEdge.reason = cleanReason;
+    } else {
+      this.data.edges.unshift({
+        from: fromPath,
+        to: toPath,
+        weight: 1.0,
+        type: "manual",
+        reason: cleanReason,
+      });
+    }
+
+    await this.saveBrainData();
+    this.refreshOpenGraphViews();
+    new Notice("Assoziation gespeichert.");
+  }
+
+  async removeAssociation(fromPath: string, toPath: string): Promise<void> {
+    if (!this.data.savedAssociations) return;
+    this.data.savedAssociations = this.data.savedAssociations.filter(
+      (a) =>
+        !(
+          (a.from === fromPath && a.to === toPath) ||
+          (a.from === toPath && a.to === fromPath)
+        )
+    );
+    this.data.edges = this.data.edges.filter(
+      (e) =>
+        !(
+          e.type === "manual" &&
+          ((e.from === fromPath && e.to === toPath) ||
+            (e.from === toPath && e.to === fromPath))
+        )
+    );
+    await this.saveBrainData();
+    this.refreshOpenGraphViews();
+    new Notice("Assoziation entfernt.");
   }
 
   async testProviderConnection(): Promise<void> {

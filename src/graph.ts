@@ -1,8 +1,10 @@
 import {
   ClusterInfo,
+  ExtractedTask,
   GraphEdge,
   IndexedNote,
   ProminenceInfo,
+  SavedAssociation,
 } from "./types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -34,31 +36,47 @@ export function sharedEntities(a: IndexedNote, b: IndexedNote): string[] {
 
 /**
  * Builds the weighted association graph:
- * - Explicit user links [[...]] weigh heavier (weight = 1.0)
+ * - Saved user associations and explicit [[...]] links weigh heavier (weight = 1.0)
  * - Automatic kNN links above threshold, boosted by shared entities
  */
 export function buildGraphEdges(
   notes: IndexedNote[],
   similarityThreshold: number,
-  maxRelatedPerNote: number
+  maxRelatedPerNote: number,
+  savedAssociations: SavedAssociation[] = []
 ): GraphEdge[] {
   const byPath = new Map(notes.map((n) => [n.path, n]));
   const edgeMap = new Map<string, GraphEdge>();
 
   const pairKey = (a: string, b: string) => (a < b ? `${a}|||${b}` : `${b}|||${a}`);
 
-  // 1. Explicit links first (always preserved, heavier weight)
+  // 0. Saved deliberate associations (strongest, user-authored reason)
+  for (const assoc of savedAssociations) {
+    if (assoc.from === assoc.to || !byPath.has(assoc.from) || !byPath.has(assoc.to)) continue;
+    const key = pairKey(assoc.from, assoc.to);
+    edgeMap.set(key, {
+      from: assoc.from,
+      to: assoc.to,
+      weight: 1.0,
+      type: "manual",
+      reason: assoc.reason.trim() || "Gespeicherte Assoziation",
+    });
+  }
+
+  // 1. Explicit [[...]] links (heavier weight)
   for (const note of notes) {
     for (const target of note.explicitLinks) {
       if (target === note.path || !byPath.has(target)) continue;
       const key = pairKey(note.path, target);
-      edgeMap.set(key, {
-        from: note.path,
-        to: target,
-        weight: 1.0,
-        type: "manual",
-        reason: "Gezielte Verbindung",
-      });
+      if (!edgeMap.has(key)) {
+        edgeMap.set(key, {
+          from: note.path,
+          to: target,
+          weight: 1.0,
+          type: "manual",
+          reason: "Gezielte Verbindung",
+        });
+      }
     }
   }
 
@@ -357,3 +375,130 @@ export function matchStableClusters(
   results.sort((a, b) => b.prominence - a.prominence);
   return results;
 }
+
+export interface TaskSubgraphContext {
+  sourcePath: string;
+  innerRing: Array<{ path: string; reason: string; isManual: boolean }>;
+  outerRing: Array<{ path: string; reason: string }>;
+}
+
+/**
+ * Computes a focused ego-graph around a concrete task:
+ * - Center: the task itself
+ * - Inner ring: source note + directly linked / saved-association notes + top shared-tag/keyword notes
+ * - Outer ring: secondary semantic neighbors (cross-cluster context)
+ */
+export function buildTaskSubgraph(
+  sourcePath: string,
+  task: ExtractedTask,
+  notesByPath: Map<string, IndexedNote>,
+  edges: GraphEdge[]
+): TaskSubgraphContext {
+  const innerRing: Array<{ path: string; reason: string; isManual: boolean }> = [];
+  const outerRing: Array<{ path: string; reason: string }> = [];
+  const seen = new Set<string>([sourcePath]);
+
+  const taskTags = new Set((task.tags ?? []).map((t) => t.toLowerCase()));
+  const taskKeywords = new Set(
+    task.text
+      .toLowerCase()
+      .replace(/[^a-zäöüß0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 4)
+  );
+  const taskProject = task.project?.toLowerCase() ?? null;
+
+  // 1. Direct neighbors of the source note (manual / saved associations first)
+  const directNeighbors = edges
+    .filter((e) => e.from === sourcePath || e.to === sourcePath)
+    .map((e) => ({
+      other: e.from === sourcePath ? e.to : e.from,
+      edge: e,
+    }))
+    .sort((a, b) => {
+      if (a.edge.type !== b.edge.type) return a.edge.type === "manual" ? -1 : 1;
+      return b.edge.weight - a.edge.weight;
+    });
+
+  for (const { other, edge } of directNeighbors) {
+    if (seen.has(other) || !notesByPath.has(other)) continue;
+    if (innerRing.length >= 7) break;
+    seen.add(other);
+    innerRing.push({
+      path: other,
+      reason: edge.reason,
+      isManual: edge.type === "manual",
+    });
+  }
+
+  // 2. Score all other notes by direct relevance to THIS specific task (#tags, project, keywords)
+  const taskCandidates: Array<{ path: string; score: number; reason: string }> = [];
+  for (const note of notesByPath.values()) {
+    if (seen.has(note.path)) continue;
+    let score = 0;
+    const reasons: string[] = [];
+
+    // Shared #tags with any task in that note or entity match
+    const noteTextLower = `${note.title} ${note.summary} ${note.entities.join(" ")}`.toLowerCase();
+    for (const tag of taskTags) {
+      if (
+        noteTextLower.includes(tag) ||
+        note.tasks.some((t) => (t.tags ?? []).some((g) => g.toLowerCase() === tag))
+      ) {
+        score += 3;
+        reasons.push(`#${tag}`);
+      }
+    }
+
+    if (taskProject && noteTextLower.includes(taskProject)) {
+      score += 2;
+      reasons.push(`Projekt ${task.project}`);
+    }
+
+    let kwHits = 0;
+    for (const kw of taskKeywords) {
+      if (noteTextLower.includes(kw)) kwHits++;
+    }
+    if (kwHits > 0) {
+      score += Math.min(4, kwHits * 1.5);
+      reasons.push("Thematischer Bezug zur Aufgabe");
+    }
+
+    if (score >= 2) {
+      taskCandidates.push({
+        path: note.path,
+        score,
+        reason: Array.from(new Set(reasons)).slice(0, 2).join(" · "),
+      });
+    }
+  }
+
+  taskCandidates.sort((a, b) => b.score - a.score);
+  for (const cand of taskCandidates.slice(0, 6)) {
+    if (seen.has(cand.path)) continue;
+    seen.add(cand.path);
+    if (innerRing.length < 7 && cand.score >= 3) {
+      innerRing.push({ path: cand.path, reason: cand.reason, isManual: false });
+    } else {
+      outerRing.push({ path: cand.path, reason: cand.reason });
+    }
+  }
+
+  // 3. Second-hop semantic neighbors of the inner ring (outer ring, capped to keep calm)
+  const innerPaths = new Set(innerRing.map((r) => r.path));
+  for (const e of edges) {
+    if (outerRing.length >= 8) break;
+    const aIn = innerPaths.has(e.from);
+    const bIn = innerPaths.has(e.to);
+    if (aIn && !seen.has(e.to) && notesByPath.has(e.to)) {
+      seen.add(e.to);
+      outerRing.push({ path: e.to, reason: e.reason });
+    } else if (bIn && !seen.has(e.from) && notesByPath.has(e.from)) {
+      seen.add(e.from);
+      outerRing.push({ path: e.from, reason: e.reason });
+    }
+  }
+
+  return { sourcePath, innerRing, outerRing };
+}
+
