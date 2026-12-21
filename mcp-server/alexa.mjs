@@ -14,7 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const DEFAULT_SHOPPING_FILE = "Einkaufszettel.md";
+const DEFAULT_SHOPPING_FILE = "Privat/Einkaufszettel.md";
 const DEFAULT_RIGHTS_FILE = "Alexa_Rechte.md";
 
 const DEFAULT_RIGHTS_TEMPLATE = `---
@@ -189,11 +189,23 @@ function recordSeenPersonId(rightsPath, personId) {
   }
 }
 
+export function resolveShoppingListRelPath(vaultPath, preferred = DEFAULT_SHOPPING_FILE) {
+  const cleanPref = String(preferred || DEFAULT_SHOPPING_FILE).replace(/^\/+/, "");
+  if (fs.existsSync(path.join(vaultPath, cleanPref))) return cleanPref;
+  // Also match case-variant folder (e.g. `privat/Einkaufszettel.md`) or legacy root file
+  const candidates = ["Privat/Einkaufszettel.md", "privat/Einkaufszettel.md", "Einkaufszettel.md"];
+  for (const rel of candidates) {
+    if (fs.existsSync(path.join(vaultPath, rel))) return rel;
+  }
+  return cleanPref;
+}
+
 /**
- * Removes checked `- [x]` items from `Einkaufszettel.md` cleanly (keeps headings & open `- [ ]` items).
+ * Removes checked `- [x]` items from `Privat/Einkaufszettel.md` cleanly (keeps headings & open `- [ ]` items).
  */
 export function cleanupCheckedShoppingItems(vaultPath, shoppingFile = DEFAULT_SHOPPING_FILE) {
-  const full = path.join(vaultPath, shoppingFile);
+  const rel = resolveShoppingListRelPath(vaultPath, shoppingFile);
+  const full = path.join(vaultPath, rel);
   if (!fs.existsSync(full)) return { removed: 0 };
   const raw = fs.readFileSync(full, "utf8");
   const lines = raw.split(/\r?\n/);
@@ -212,7 +224,7 @@ export function cleanupCheckedShoppingItems(vaultPath, shoppingFile = DEFAULT_SH
 }
 
 /**
- * Starts a lightweight background timer that cleans checked items from `Einkaufszettel.md` every night at 03:00.
+ * Starts a lightweight background timer that cleans checked items from `Privat/Einkaufszettel.md` every night at 03:00.
  */
 export function startNightlyShoppingCleanup(vaultPath, shoppingFile = DEFAULT_SHOPPING_FILE) {
   let lastCleanupDate = "";
@@ -239,19 +251,21 @@ export function startNightlyShoppingCleanup(vaultPath, shoppingFile = DEFAULT_SH
 }
 
 function ensureShoppingListFile(vaultPath) {
-  const full = path.join(vaultPath, DEFAULT_SHOPPING_FILE);
+  const rel = resolveShoppingListRelPath(vaultPath);
+  const full = path.join(vaultPath, rel);
   if (!fs.existsSync(full)) {
+    fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(
       full,
       "---\ntags: [einkaufszettel]\nbrain_role: active\n---\n\n# Einkaufszettel\n\n",
       "utf8"
     );
   }
-  return full;
+  return { full, rel };
 }
 
 function addItemsToShoppingList(vaultPath, itemsText) {
-  const full = ensureShoppingListFile(vaultPath);
+  const { full } = ensureShoppingListFile(vaultPath);
   const rawItems = String(itemsText || "")
     .split(/\s*(?:,| und )\s*/i)
     .map((s) => s.trim())
@@ -265,7 +279,8 @@ function addItemsToShoppingList(vaultPath, itemsText) {
 }
 
 function readOpenShoppingItems(vaultPath) {
-  const full = path.join(vaultPath, DEFAULT_SHOPPING_FILE);
+  const rel = resolveShoppingListRelPath(vaultPath);
+  const full = path.join(vaultPath, rel);
   if (!fs.existsSync(full)) return [];
   const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
   return lines
@@ -462,8 +477,9 @@ async function runSmartAlexaAgent(utterance, role, rules, deps) {
           );
           toolOutput = `Auf den Einkaufszettel gesetzt: ${added.join(", ")}`;
         } else if (fnName === "shopping_remove" && canShopping) {
+          const { rel } = ensureShoppingListFile(deps.vaultPath);
           toolOutput = deps.handleCompleteTask({
-            note_path: DEFAULT_SHOPPING_FILE,
+            note_path: rel,
             task_query: fnArgs.item || "",
           });
         } else if (fnName === "brain2_capture" && canCapture) {
@@ -616,9 +632,9 @@ export async function handleAlexaRequest(body, deps) {
         }),
       };
     }
-    ensureShoppingListFile(deps.vaultPath);
+    const { rel } = ensureShoppingListFile(deps.vaultPath);
     const msg = deps.handleCompleteTask({
-      note_path: DEFAULT_SHOPPING_FILE,
+      note_path: rel,
       task_query: item,
     });
     const ok = !msg.startsWith("Keine offene Aufgabe");
