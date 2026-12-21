@@ -1,0 +1,124 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "wichtel",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        },
+        {
+          "name": "WhoAmIIntent",
+          "samples": [
+            "wer bin ich",
+            "wie lautet meine stimm id",
+            "erkennst du meine stimme",
+            "welche rechte habe ich"
+          ]
+        },
+        {
+          "name": "AddShoppingIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "setze {item} auf den einkaufszettel",
+            "setze {item} auf die einkaufsliste",
+            "packe {item} auf den einkaufszettel",
+            "packe {item} auf die einkaufsliste",
+            "füge {item} zum einkaufszettel hinzu",
+            "wir brauchen {item}",
+            "auf den einkaufszettel {item}"
+          ]
+        },
+        {
+          "name": "RemoveShoppingIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "streiche {item} vom einkaufszettel",
+            "streiche {item} von der einkaufsliste",
+            "entferne {item} vom einkaufszettel",
+            "hake {item} auf dem einkaufszettel ab"
+          ]
+        },
+        {
+          "name": "ReadShoppingIntent",
+          "samples": [
+            "was steht auf dem einkaufszettel",
+            "was steht auf der einkaufsliste",
+            "lies den einkaufszettel vor",
+            "einkaufszettel vorlesen"
+          ]
+        },
+        {
+          "name": "CaptureNoteIntent",
+          "slots": [
+            {
+              "name": "noteText",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "notiere {noteText}",
+            "neue notiz {noteText}",
+            "schreibe gedanken auf {noteText}",
+            "merk dir {noteText}",
+            "speichere notiz {noteText}"
+          ]
+        },
+        {
+          "name": "BriefingIntent",
+          "samples": [
+            "mein briefing",
+            "wie ist mein briefing",
+            "was habe ich heute zu tun",
+            "was steht heute an",
+            "welche aufgaben stehen diese woche an",
+            "was sind meine wichtigsten aufgaben"
+          ]
+        },
+        {
+          "name": "AskBrainIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "was habe ich mir aufgeschrieben zu {query}",
+            "welche ideen hatte ich zu {query}",
+            "welche rezepte habe ich zu {query}",
+            "welche urlaubsideen habe ich für {query}",
+            "packe die zutaten für {query} auf die einkaufsliste",
+            "packe die zutaten für {query} auf den einkaufszettel",
+            "suche nach {query}",
+            "such mal nach {query}",
+            "erinnere mich an {query}"
+          ]
+        }
+      ],
+      "types": []
+    }
+  }
+}

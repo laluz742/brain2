@@ -15,6 +15,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
+import { handleAlexaRequest, startNightlyShoppingCleanup } from "./alexa.mjs";
 
 function parseArgs(argv) {
   let vaultPath = process.env.BRAIN2_VAULT_PATH || "";
@@ -551,6 +552,50 @@ function assertUserNotePath(relPath, label = "Pfad") {
   return clean;
 }
 
+function handleEditNote(args) {
+  ensureVaultConfigured();
+  const noteRel = assertUserNotePath(args?.note_path, "note_path");
+  const fullPath = resolveInsideVault(noteRel);
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+    throw new Error(`Notiz nicht gefunden: ${noteRel}`);
+  }
+
+  const hasReplace = typeof args?.old_text === "string" && args.old_text.length > 0;
+  const hasFullContent = typeof args?.content === "string" && args.content.trim().length > 0;
+
+  if (!hasReplace && !hasFullContent) {
+    throw new Error(
+      "Bitte entweder `old_text` + `new_text` (gezielte Änderung) oder `content` (vollständiger neuer Inhalt) angeben."
+    );
+  }
+
+  if (hasReplace) {
+    const oldText = args.old_text;
+    const newText = typeof args?.new_text === "string" ? args.new_text : "";
+    const existing = fs.readFileSync(fullPath, "utf8");
+    const firstIdx = existing.indexOf(oldText);
+    if (firstIdx === -1) {
+      throw new Error(
+        `Der zu ersetzende Abschnitt (\`old_text\`) wurde in \`${noteRel}\` nicht gefunden. Lies die Notiz zuerst kurz mit \`brain2_read_note\`.`
+      );
+    }
+    const secondIdx = existing.indexOf(oldText, firstIdx + oldText.length);
+    if (secondIdx !== -1) {
+      throw new Error(
+        `\`old_text\` kommt mehrfach in \`${noteRel}\` vor. Bitte etwas mehr Kontext mitgeben, damit die Stelle eindeutig ist.`
+      );
+    }
+    const updated =
+      existing.slice(0, firstIdx) + newText + existing.slice(firstIdx + oldText.length);
+    fs.writeFileSync(fullPath, updated, "utf8");
+    return `Abschnitt in \`${noteRel}\` erfolgreich geändert.`;
+  }
+
+  const normalizedContent = args.content.replace(/\r\n/g, "\n").trimEnd() + "\n";
+  fs.writeFileSync(fullPath, normalizedContent, "utf8");
+  return `Notiz \`${noteRel}\` vollständig aktualisiert (vorherige Version bleibt im Obsidian-Sync-Verlauf erhalten).`;
+}
+
 function handleMoveNote(args) {
   ensureVaultConfigured();
   const srcRel = assertUserNotePath(args?.source_path, "source_path");
@@ -843,6 +888,33 @@ const TOOLS = [
     },
   },
   {
+    name: "brain2_edit_note",
+    description:
+      "Ändert gezielt einen Abschnitt (old_text -> new_text) oder ersetzt den gesamten Inhalt (content) einer bestehenden Markdown-Notiz (z. B. Trainingsprogramm anpassen).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        note_path: {
+          type: "string",
+          description: "Relativer Pfad zur bestehenden Notiz im Vault (z. B. _wkt/Trainingsprogramm.md)",
+        },
+        old_text: {
+          type: "string",
+          description: "Exakter bisheriger Textabschnitt, der ersetzt werden soll (für gezielte Änderung)",
+        },
+        new_text: {
+          type: "string",
+          description: "Neuer Textabschnitt, der old_text ersetzt",
+        },
+        content: {
+          type: "string",
+          description: "Vollständiger neuer Markdown-Inhalt (nur verwenden, wenn die ganze Notiz neu geschrieben werden soll)",
+        },
+      },
+      required: ["note_path"],
+    },
+  },
+  {
     name: "brain2_complete_task",
     description:
       "Hakt eine konkrete offene Aufgabe (- [ ] -> - [x]) in einer bestehenden Markdown-Notiz sicher ab.",
@@ -892,7 +964,7 @@ const TOOLS = [
 ];
 
 const MCP_INSTRUCTIONS =
-  "Persönliches brain² Second Brain (Obsidian). Neue Notizen einfach mit 1 Aufruf via brain2_capture nach @inbox/ speichern (brain² sortiert sie automatisch in bestehende Ordner: ZWP/, precise/, _wkt/, Privat). Zeitbezogen: YYYY-MM-DD Titel; zeitloses Wissen/Listen: evergreen:true ohne Datum/Präfix. Bei laufenden Listen (Watchlist, Einkauf, Trainingszyklus) zuerst kurz brain2_search prüfen und per brain2_append_note anhängen statt neue Datei anzulegen. Für Briefing: brain2_briefing; zum Stöbern/Erinnern: brain2_search (auch ohne query mit folder) + brain2_read_note.";
+  "Persönliches brain² Second Brain (Obsidian). Neue Notizen einfach mit 1 Aufruf via brain2_capture nach @inbox/ speichern (brain² sortiert sie automatisch in bestehende Ordner: ZWP/, precise/, _wkt/, Privat). Zeitbezogen: YYYY-MM-DD Titel; zeitloses Wissen/Listen: evergreen:true ohne Datum/Präfix. Bei laufenden Listen (Watchlist, Einkauf, Trainingszyklus) zuerst kurz brain2_search prüfen und per brain2_append_note anhängen. Zum gezielten Ändern oder Aktualisieren bestehender Notizen (z. B. Trainingsprogramm): brain2_read_note + brain2_edit_note. Für Briefing: brain2_briefing; zum Stöbern/Erinnern: brain2_search (auch ohne query mit folder) + brain2_read_note.";
 
 const TOOLS_WITH_HINTS = TOOLS.map((t) => ({
   ...t,
@@ -919,7 +991,7 @@ function processMcpRequest(req) {
       result: {
         protocolVersion: params?.protocolVersion || "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "brain2-mcp", version: "0.9.20" },
+        serverInfo: { name: "brain2-mcp", version: "0.9.22" },
         instructions: MCP_INSTRUCTIONS,
       },
     };
@@ -949,6 +1021,7 @@ function processMcpRequest(req) {
       else if (name === "brain2_list_notes") text = handleListNotes(args);
       else if (name === "brain2_capture") text = handleCapture(args);
       else if (name === "brain2_append_note") text = handleAppendNote(args);
+      else if (name === "brain2_edit_note") text = handleEditNote(args);
       else if (name === "brain2_complete_task") text = handleCompleteTask(args);
       else if (name === "brain2_move_note") text = handleMoveNote(args);
       else if (name === "brain2_trash_note") text = handleTrashNote(args);
@@ -1070,6 +1143,34 @@ function startHttpServer() {
       return;
     }
 
+    if (method === "POST" && pathname === "/alexa") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await handleAlexaRequest(body, {
+          vaultPath: CONFIG.vaultPath,
+          loadBrainIndex,
+          handleBriefing,
+          handleSearch,
+          handleReadNote,
+          handleCapture,
+          handleCompleteTask,
+        });
+        sendJson(res, result.statusCode || 200, result.payload);
+      } catch (err) {
+        sendJson(res, 200, {
+          version: "1.0",
+          response: {
+            outputSpeech: {
+              type: "PlainText",
+              text: "Entschuldigung, da gab es kurz ein technisches Problem.",
+            },
+            shouldEndSession: true,
+          },
+        });
+      }
+      return;
+    }
+
     // Streamable HTTP MCP endpoint: /mcp (Bearer auth) OR /mcp/<SECRET_TOKEN> (capability URL for ChatGPT Plugins)
     const isPlainMcp = pathname === "/mcp";
     const isTokenMcp = pathname.startsWith("/mcp/");
@@ -1176,8 +1277,9 @@ function startHttpServer() {
   });
 
   server.listen(CONFIG.port, CONFIG.host, () => {
+    startNightlyShoppingCleanup(CONFIG.vaultPath);
     console.log(
-      `brain² Remote MCP & GPT Server läuft auf http://${CONFIG.host}:${CONFIG.port} (Vault: ${CONFIG.vaultPath})`
+      `brain² Remote MCP & Alexa Server läuft auf http://${CONFIG.host}:${CONFIG.port} (Vault: ${CONFIG.vaultPath})`
     );
   });
 }
