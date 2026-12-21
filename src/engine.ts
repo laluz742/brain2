@@ -1,4 +1,3 @@
-import { buildKarteCanvas } from "./canvas";
 import {
   buildGraphEdges,
   detectCommunities,
@@ -14,8 +13,10 @@ import {
 } from "./markdown";
 import { AIProvider } from "./providers";
 import {
+  detectTrailingAssignee,
   extractFrontmatterProject,
   inferProjectFromPath,
+  isOwnAssignee,
   mergeTasks,
   parseMarkdownTasks,
 } from "./tasks";
@@ -400,10 +401,12 @@ export class BrainEngine {
       return false;
     }
 
+    const myName = this.data.settings.myName ?? "";
     const extraction = await this.provider.extract({
       path: file.path,
       kind,
       referenceDateIso: isoDateFromMs(file.mtime),
+      myName,
       markdownText,
       binaryBase64,
       mimeType,
@@ -416,7 +419,7 @@ export class BrainEngine {
     const fallbackProject =
       (markdownText ? extractFrontmatterProject(markdownText, projectTags) : null) ??
       inferProjectFromPath(file.path);
-    const mergedTasks = mergeTasks(parsedTasks, extraction.tasks, fallbackProject);
+    const mergedTasks = mergeTasks(parsedTasks, extraction.tasks, fallbackProject, myName);
 
     // Combine note-level tags with any task-level tags
     const allTagsSet = new Set<string>(noteTags);
@@ -510,14 +513,25 @@ export class BrainEngine {
     this.data.lastClusteredAt = nowMs;
 
     // Write _brain/ artifacts (never touches user notes)
+    const myName = this.data.settings.myName ?? "";
+    for (const note of notes) {
+      for (const t of note.tasks) {
+        if (t.assignee && isOwnAssignee(t.assignee, myName)) {
+          t.assignee = null;
+          t.waiting = false;
+        } else if (!t.assignee) {
+          const hit = detectTrailingAssignee(t.text, myName);
+          if (hit.assignee) {
+            t.assignee = hit.assignee;
+            t.waiting = hit.waiting;
+            t.text = hit.cleanedText || t.text;
+          }
+        }
+      }
+    }
+
     const brainDir = this.data.settings.brainFolder.replace(/\/+$/, "");
     const clusterDir = `${brainDir}/Cluster`;
-
-    const canvasData = buildKarteCanvas(newClusters, notesByPath, edges, nowMs);
-    await this.vault.writeBrainFile(
-      `${brainDir}/Karte.canvas`,
-      JSON.stringify(canvasData, null, 2)
-    );
 
     const archivedPathsSet = new Set(this.data.archivedPaths ?? []);
     const archivedProjectsSet = new Set(this.data.archivedProjects ?? []);
@@ -557,7 +571,8 @@ export class BrainEngine {
       notesByPath,
       brainDir,
       nowMs,
-      archivedProjectsSet
+      archivedProjectsSet,
+      this.data.settings.projectTags ?? []
     );
     await this.vault.writeBrainFile(`${brainDir}/AGENT_RULES.md`, agentRulesMd);
 

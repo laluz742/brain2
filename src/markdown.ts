@@ -34,7 +34,7 @@ export function buildFokusMarkdown(
     "",
     "# Fokus",
     "",
-    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)} · [[${brainFolder}/Karte.canvas|Zur räumlichen Karte]]`,
+    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)} · [[${brainFolder}/Heute.md|Zur Tagesansicht]]`,
     "",
     "## Aufgaben nach Dringlichkeit",
     "",
@@ -404,13 +404,14 @@ export function buildAgentRulesMarkdown(
   notesByPath: Map<string, IndexedNote>,
   brainFolder: string,
   nowMs: number,
-  archivedProjects: Set<string> = new Set()
+  archivedProjects: Set<string> = new Set(),
+  projectTags: string[] = []
 ): string {
   const activeClusters = clusters
     .filter((c) => !archivedProjects.has(c.name))
     .sort((a, b) => b.prominence - a.prominence);
 
-  const projectsSet = new Set<string>();
+  const projectsSet = new Set<string>(projectTags);
   const tagsCount = new Map<string, number>();
 
   for (const n of notesByPath.values()) {
@@ -430,7 +431,7 @@ export function buildAgentRulesMarkdown(
 
   const topTags = Array.from(tagsCount.entries())
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 18)
+    .slice(0, 20)
     .map(([tag]) => `#${tag}`);
 
   const lines: string[] = [
@@ -439,41 +440,52 @@ export function buildAgentRulesMarkdown(
     `updated: ${formatIsoDate(nowMs)}`,
     "---",
     "",
-    "# Brain2 – Regeln für KI-Agenten",
+    "# Brain2 – Regeln für KI-Agenten (Gesamtes Second Brain)",
     "",
-    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)}. Diese Datei erklärt jedem KI-Agenten (MCP, Claude, Cursor, Antigravity, ChatGPT), wie Wissen, Chat-Erkenntnisse und Aufgaben sauber in dieses Second Brain eingebracht werden.`,
+    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)}. Dieses Second Brain umfasst **alle Lebensbereiche** — nicht nur Beruf & Projekte, sondern auch Familie, Liebe, Sport/Training, Zuhause, Rezepte, Musik/Gitarre, Ziele und Urlaubsideen.`,
     "",
     "## 1. Grundprinzipien",
-    "- **Bestehende Notizen des Nutzers nicht blind überschreiben.** Neue Erkenntnisse aus Gesprächen immer als eigene Markdown-Datei in `Inbox/` anlegen: `Inbox/YYYY-MM-DD Kurzer Titel.md`.",
-    "- **Brain2 sortiert selbst:** Nach dem Speichern (und Sync via Obsidian Sync) erkennt Brain2 neue Dateien automatisch, verknüpft sie im 3D-Graphen und zieht alle Aufgaben in `Heute`, `Aufgaben` und die Fokus-Leiste.",
+    "- **Bestehende Notizen des Nutzers nicht blind überschreiben.** Neue Inhalte aus Gesprächen als eigene Markdown-Datei in `Inbox/` anlegen: `Inbox/YYYY-MM-DD Kurzer Titel.md`.",
+    "- **Erst suchen, dann verknüpfen:** Vor dem Speichern per `brain2_search` prüfen, ob passende Notizen (z. B. laufender Trainingszyklus, bestehendes Projekt, Urlaubsliste) existieren, und diese per `[[Notiztitel]]` verlinken.",
+    "- **Kein Projekt-/Aufgaben-Zwang:** Private Gedanken, Ideen, Rezepte, Song-Skizzen, Momente mit der Tochter oder Trainings-Logs brauchen **weder ein Projekt noch Aufgaben** — passende `#Tags` reichen völlig.",
     `- **Aktuelles Briefing lesen:** Für den Tagesfokus zuerst \`${brainFolder}/Heute.md\` und \`${brainFolder}/Fokus.md\` lesen.`,
     "",
-    "## 2. Notiz-Vorlage für neue Einträge (`Inbox/`)",
+    "## 2. Lebensbereiche & sinnvolle Struktur",
+    "- **Beruf & Projekte:** Entscheidungen, Meetings, Architektur-Gedanken, offene Aufgaben. Projekt einfach als `#ProjektTag` markieren.",
+    "- **Sport, Workouts & Entwicklung (`#sport`, `#training`, `#zyklus`, `#pr`):**",
+    "  - Trainingsplanung, Einheiten, Zyklen und Maximalwerte (PRs) immer mit Datum (`YYYY-MM-DD`) und klaren, auswertbaren Zahlen (Übung · Gewicht · Sätze×Wdh. · Gefühl/Notiz) als knappe Liste oder Tabelle ablegen.",
+    "  - Neue Einheiten per `[[Trainingszyklus ...]]` verknüpfen, damit Fortschritte & Trends über Wochen auswertbar bleiben.",
+    "- **Familie, Tochter & Liebe (`#familie`, `#tochter`, `#liebe`):** Wichtige Momente, Geschenkideen, gemeinsame Pläne, Gedanken.",
+    "- **Zuhause, Rezepte & Alltag (`#zuhause`, `#rezept`, `#idee`):** Umbau-/Einrichtungsideen, bewährte Rezepte (Zutaten + kurze Schritte).",
+    "- **Musik & Gitarre (`#musik`, `#gitarre`):** Songs, Akkorde/Tabs, Übungsziele, Equipment-Ideen.",
+    "- **Ziele & Urlaub (`#ziele`, `#urlaub`):** Mittel-/Langfristziele, Reiseziele, Tipps & Packlisten.",
+    "",
+    "## 3. Notiz-Vorlage für neue Einträge (`Inbox/`)",
     "```markdown",
     "---",
-    "projekt: <Projektname>",
-    "tags: [thema1, thema2]",
+    "tags: [lebensbereich, thema]",
     "source: agent",
-    "brain_role: active   # oder: reference (für externe Artikel/Doku) | archived",
+    "brain_role: active   # active (eigene Gedanken/Leben) | reference (externe Artikel/Doku) | archived",
     "---",
     "",
     "# Kurzer, klarer Titel",
     "",
-    "Knappe Zusammenfassung der Erkenntnis oder Entscheidung (2–5 Sätze).",
+    "Knappe Zusammenfassung, Idee, Rezept oder Trainings-Log.",
     "",
-    "## Aufgaben",
-    "- [ ] Konkrete nächste Aktion #thema prio:hoch projekt:<Projektname> 📅 YYYY-MM-DD",
+    "## Verknüpfungen (optional)",
+    "- [[Bestehende Notiz]]",
+    "",
+    "## Aufgaben (nur wenn wirklich Handlungsbedarf besteht)",
+    "- [ ] Eigene Aufgabe #ProjektTag prio:hoch 2026-12-24",
+    "- [ ] Delegierte Aufgabe @Kilian #ProjektTag 2027-01-07",
     "```",
     "",
-    "## 3. Aufgaben-Syntax (von Brain2 erkannt)",
-    "- Standard-Checkbox: `- [ ] Aufgabentext` (erledigt: `- [x] ...`)",
-    "- Priorität: `prio:hoch` / `prio:mittel` / `prio:niedrig` (oder `⏫` / `🔽`)",
-    "- Projekt: `projekt:Name` oder `#projekt/Name`",
-    "- Termin: `📅 YYYY-MM-DD` (oder `due:YYYY-MM-DD`)",
-    "- Themen-Tags: `#tag1 #tag2`",
-    "- Verweise auf bestehende Notizen: `[[Notiztitel]]`",
+    "## 4. Aufgaben- & Delegations-Syntax (von Brain2 erkannt)",
+    "- Eigene Aufgabe: `- [ ] Aufgabentext #ProjektTag #thema prio:hoch 2026-12-24` (auch deutsches Datum `24.12.2026` oder `@2026-12-24`)",
+    "- Delegiert / Wartet auf andere Person: `@Name` (z. B. `@Kilian`) oder `(Name)` am Ende oder `#warten` → landet automatisch im Filter **Warten auf** statt in der eigenen Tagesliste.",
+    "- Priorität: `prio:hoch` / `prio:mittel` / `prio:niedrig`",
     "",
-    "## 4. Aktive Themen-Cluster (Live-Stand)",
+    "## 5. Aktive Themen-Cluster (Live-Stand)",
     "",
   ];
 
@@ -482,18 +494,26 @@ export function buildAgentRulesMarkdown(
   } else {
     for (const c of activeClusters) {
       const tier = c.tier === "urgent" ? "Fokus" : c.tier === "active" ? "Aktiv" : "Ruhend";
-      lines.push(`- **${c.name}** (${tier}, ${c.notePaths.length} Notizen)${c.summary ? ` — ${c.summary}` : ""}`);
+      lines.push(
+        `- **${c.name}** (${tier}, ${c.notePaths.length} Notizen)${c.summary ? ` — ${c.summary}` : ""}`
+      );
     }
     lines.push("");
   }
 
   if (projectsSet.size > 0) {
-    lines.push("## 5. Bekannte Projekte", "");
-    lines.push(Array.from(projectsSet).sort((a, b) => a.localeCompare(b)).map((p) => `- \`${p}\``).join("\n"), "");
+    lines.push("## 6. Bekannte Projekte (als #Tag nutzbar)", "");
+    lines.push(
+      Array.from(projectsSet)
+        .sort((a, b) => a.localeCompare(b))
+        .map((p) => `- \`#${p}\``)
+        .join("\n"),
+      ""
+    );
   }
 
   if (topTags.length > 0) {
-    lines.push("## 6. Häufige #Tags", "");
+    lines.push("## 7. Häufige #Tags im Vault", "");
     lines.push(topTags.join(" · "), "");
   }
 

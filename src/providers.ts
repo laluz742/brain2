@@ -10,6 +10,7 @@ export interface ExtractInput {
   path: string;
   kind: NoteKind;
   referenceDateIso: string; // YYYY-MM-DD anchored to file mtime/ctime
+  myName?: string; // user's own name/aliases to distinguish own vs. delegated tasks
   markdownText?: string;
   binaryBase64?: string;
   mimeType?: string;
@@ -24,18 +25,23 @@ export interface AIProvider {
 }
 
 function buildExtractionPrompt(input: ExtractInput): string {
+  const ownerHint = input.myName?.trim()
+    ? `Der Nutzer dieses Second Brain heißt: ${input.myName.trim()}.`
+    : "Falls bei einer Aufgabe eine bestimmte andere Person verantwortlich genannt ist (z. B. '(Kilian)', '@Max', 'Verantwortlich: Anna'), ist es eine delegierte Aufgabe.";
   return [
-    "Du bist der stille Extraktions-Motor eines persönlichen deutschen Second Brain.",
+    "Du bist der stille Extraktions-Motor eines persönlichen deutschen Second Brain (Beruf UND alle privaten Lebensbereiche wie Familie, Sport, Hobbys, Ziele).",
     `Heutiges Referenzdatum dieser Notiz: ${input.referenceDateIso}.`,
     `Dateipfad: ${input.path} (Typ: ${input.kind}).`,
+    ownerHint,
     "",
     "Aufgabe:",
     "- Analysiere den gesamten Inhalt (Text, Handschrift, Skizze, Foto/Screenshot oder Sprachnotiz).",
     "- Bei Handschrift: erkenne den Text vollständig in transcriptOrOcr.",
     "- Bei Skizzen/Diagrammen/Fotos: beschreibe Inhalt und Struktur prägnant in transcriptOrOcr.",
     "- Bei Sprachnotizen: erstelle ein sauberes Transkript in transcriptOrOcr.",
-    "- Extrahiere alle Aufgaben (inkl. Markdown-Checkboxes - [ ] / - [x] und impliziter To-dos) und löse relative Termine (z. B. 'nächsten Dienstag', 'morgen') relativ zum Referenzdatum als YYYY-MM-DD auf.",
-    "- Extrahiere zentrale Entitäten (Personen, Projekte, Themenbegriffe, max. 8).",
+    "- Extrahiere alle Aufgaben (inkl. Markdown-Checkboxes - [ ] / - [x] und Folgeaufgaben aus Meeting-Transkripten) und löse relative Termine (z. B. 'nächsten Dienstag', 'Donnerstag, 7. Januar 2027') relativ zum Referenzdatum als YYYY-MM-DD auf.",
+    "- WICHTIG bei Meeting-/Copilot-Transkripten: Wenn eine Aufgabe an jemand anderen gerichtet ist (z. B. '(Kilian)' am Ende, '@Anna', 'Kilian versendet ...'), setze `assignee: \"Kilian\"` und `waiting: true`. Wenn sie für den Nutzer selbst oder ohne fremde Person ist, setze `assignee: null` und `waiting: false`.",
+    "- Extrahiere zentrale Entitäten (Personen, Projekte, Lebensbereiche, Themenbegriffe, max. 8).",
     "",
     "Antworte AUSSCHLIESSLICH mit gültigem JSON in diesem Format:",
     "{",
@@ -43,7 +49,7 @@ function buildExtractionPrompt(input: ExtractInput): string {
     '  "summary": "1-2 knappe Sätze auf Deutsch.",',
     '  "transcriptOrOcr": "Erkannter Text / Beschreibung / Transkript oder null bei reinem Text",',
     '  "entities": ["Begriff 1", "Person 1"],',
-    '  "tasks": [{ "text": "Aufgabe", "dueDate": "YYYY-MM-DD oder null", "done": false, "priority": "high|medium|low", "tags": ["thema"], "project": "Projektname oder null" }]',
+    '  "tasks": [{ "text": "Aufgabe", "dueDate": "YYYY-MM-DD oder null", "done": false, "priority": "high|medium|low", "tags": ["thema"], "project": "Projektname oder null", "assignee": "Name oder null", "waiting": false }]',
     "}",
   ].join("\n");
 }
@@ -74,27 +80,35 @@ function normalizeExtraction(raw: Partial<ExtractionResult>, fallbackPath: strin
     tasks: Array.isArray(raw.tasks)
       ? raw.tasks
           .filter((t) => Boolean(t && typeof t.text === "string" && t.text.trim()))
-          .map((t) => ({
-            text: t.text.trim(),
-            dueDate:
-              typeof t.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t.dueDate.trim())
-                ? t.dueDate.trim()
-                : null,
-            done: Boolean(t.done),
-            priority:
-              t.priority === "high" || t.priority === "low" || t.priority === "medium"
-                ? t.priority
-                : "medium",
-            tags: Array.isArray(t.tags)
-              ? t.tags
-                  .filter((tag): tag is string => typeof tag === "string" && tag.trim().length > 0)
-                  .map((tag) => tag.replace(/^#/, "").trim())
-              : [],
-            project:
-              typeof t.project === "string" && t.project.trim()
-                ? t.project.trim()
-                : null,
-          }))
+          .map((t) => {
+            const assignee =
+              typeof t.assignee === "string" && t.assignee.trim()
+                ? t.assignee.trim()
+                : null;
+            return {
+              text: t.text.trim(),
+              dueDate:
+                typeof t.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t.dueDate.trim())
+                  ? t.dueDate.trim()
+                  : null,
+              done: Boolean(t.done),
+              priority:
+                t.priority === "high" || t.priority === "low" || t.priority === "medium"
+                  ? t.priority
+                  : "medium",
+              tags: Array.isArray(t.tags)
+                ? t.tags
+                    .filter((tag): tag is string => typeof tag === "string" && tag.trim().length > 0)
+                    .map((tag) => tag.replace(/^#/, "").trim())
+                : [],
+              project:
+                typeof t.project === "string" && t.project.trim()
+                  ? t.project.trim()
+                  : null,
+              assignee,
+              waiting: Boolean(t.waiting || assignee),
+            };
+          })
       : [],
   };
 }

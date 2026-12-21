@@ -134,6 +134,21 @@ export class Brain2SettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Mein Name / Kürzel (für Meeting-Protokolle)")
+      .setDesc(
+        "Kommagetrennt (z. B. Max, M. Mustermann). Aufgaben in Copilot-/Meeting-Protokollen mit anderem Namen wie „(Kilian)“ landen automatisch unter „Warten auf“ statt in deiner eigenen Tagesliste."
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("z. B. Vorname, Kürzel")
+          .setValue(this.plugin.data.settings.myName ?? "")
+          .onChange(async (value) => {
+            this.plugin.data.settings.myName = value.trim();
+            await this.plugin.saveBrainData();
+          })
+      );
+
+    new Setting(containerEl)
       .setName("Ansicht & Verbindung")
       .setDesc("Öffnet den 3D-Graph direkt (falls deine linke Obsidian-Leiste ausgeblendet ist) oder prüft deinen API-Key.")
       .addButton((btn) =>

@@ -316,19 +316,120 @@ export function parseMarkdownTasks(
   return tasks;
 }
 
+const NON_ASSIGNEE_PARENS = new Set([
+  "offen",
+  "erledigt",
+  "optional",
+  "hoch",
+  "mittel",
+  "niedrig",
+  "high",
+  "medium",
+  "low",
+  "wip",
+  "todo",
+  "entwurf",
+  "draft",
+  "tbd",
+  "neu",
+  "alt",
+  "info",
+  "hinweis",
+  "doku",
+  "intern",
+  "extern",
+  "dringend",
+  "wichtig",
+  "privat",
+  "allgemein",
+]);
+
+export function parseMyNameAliases(myNameCsv?: string): string[] {
+  if (!myNameCsv) return [];
+  return myNameCsv
+    .split(/[,;/]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length >= 2);
+}
+
+export function isOwnAssignee(name: string, myNameCsv?: string): boolean {
+  const aliases = parseMyNameAliases(myNameCsv);
+  if (aliases.length === 0) return false;
+  const lower = name.trim().toLowerCase();
+  return aliases.some(
+    (a) => lower === a || lower.startsWith(`${a} `) || a.startsWith(`${lower} `)
+  );
+}
+
+/**
+ * Detects Copilot / Meeting-Minutes trailing parenthetical assignees such as:
+ * "Versende die Einladung ... hinzu. (Kilian)"
+ */
+export function detectTrailingAssignee(
+  text: string,
+  myNameCsv?: string
+): { assignee: string | null; waiting: boolean; cleanedText: string } {
+  const m = text.match(/\s*\(([A-ZÄÖÜ][a-zäöüßA-ZÄÖÜ.\- ]{1,32})\)\s*$/);
+  if (!m) {
+    return { assignee: null, waiting: false, cleanedText: text };
+  }
+  const candidate = m[1].trim();
+  const words = candidate.split(/\s+/);
+  // Expect 1–3 capitalized name tokens without digits
+  if (
+    words.length === 0 ||
+    words.length > 3 ||
+    /\d/.test(candidate) ||
+    NON_ASSIGNEE_PARENS.has(candidate.toLowerCase())
+  ) {
+    return { assignee: null, waiting: false, cleanedText: text };
+  }
+  const cleanedText = text.slice(0, m.index).trim();
+  if (isOwnAssignee(candidate, myNameCsv)) {
+    return { assignee: null, waiting: false, cleanedText };
+  }
+  return { assignee: candidate, waiting: true, cleanedText };
+}
+
 /**
  * Merges deterministically parsed Markdown tasks with AI-extracted tasks.
  */
 export function mergeTasks(
   parsed: ExtractedTask[],
   aiTasks: ExtractedTask[],
-  fallbackProject: string | null
+  fallbackProject: string | null,
+  myNameCsv?: string
 ): ExtractedTask[] {
-  const result: ExtractedTask[] = parsed.map((t) => ({
-    ...t,
-    priority: t.priority ?? "medium",
-    project: t.project ?? fallbackProject,
-  }));
+  const enrichAssignee = (t: ExtractedTask): ExtractedTask => {
+    let assignee = t.assignee ?? null;
+    let waiting = Boolean(t.waiting || assignee);
+    let text = t.text.trim();
+
+    if (assignee && isOwnAssignee(assignee, myNameCsv)) {
+      assignee = null;
+      waiting = false;
+    }
+
+    if (!assignee) {
+      const trailing = detectTrailingAssignee(text, myNameCsv);
+      if (trailing.assignee) {
+        assignee = trailing.assignee;
+        waiting = trailing.waiting;
+        text = trailing.cleanedText || text;
+      }
+    }
+
+    return {
+      ...t,
+      text,
+      assignee,
+      waiting,
+      priority: t.priority ?? "medium",
+      project: t.project ?? fallbackProject,
+    };
+  };
+
+  const result: ExtractedTask[] = parsed.map(enrichAssignee);
 
   const norm = (s: string) =>
     s
@@ -336,7 +437,17 @@ export function mergeTasks(
       .replace(/[^a-zäöüß0-9]+/g, " ")
       .trim();
 
-  for (const ai of aiTasks) {
+  for (const rawAi of aiTasks) {
+    const ai = enrichAssignee({
+      text: rawAi.text.trim(),
+      dueDate: rawAi.dueDate ?? null,
+      done: Boolean(rawAi.done),
+      priority: rawAi.priority ?? "medium",
+      tags: Array.isArray(rawAi.tags) ? rawAi.tags : [],
+      project: rawAi.project ?? fallbackProject,
+      assignee: rawAi.assignee ?? null,
+      waiting: Boolean(rawAi.waiting || rawAi.assignee),
+    });
     const aiNorm = norm(ai.text);
     if (!aiNorm) continue;
 
@@ -348,6 +459,10 @@ export function mergeTasks(
     if (existing) {
       if (!existing.dueDate && ai.dueDate) existing.dueDate = ai.dueDate;
       if (!existing.project && ai.project) existing.project = ai.project;
+      if (!existing.assignee && ai.assignee) {
+        existing.assignee = ai.assignee;
+        existing.waiting = Boolean(ai.waiting);
+      }
       if (existing.priority === "medium" && ai.priority && ai.priority !== "medium") {
         existing.priority = ai.priority;
       }
@@ -355,14 +470,7 @@ export function mergeTasks(
         if (!existing.tags.includes(tag)) existing.tags.push(tag);
       }
     } else {
-      result.push({
-        text: ai.text.trim(),
-        dueDate: ai.dueDate ?? null,
-        done: Boolean(ai.done),
-        priority: ai.priority ?? "medium",
-        tags: Array.isArray(ai.tags) ? ai.tags : [],
-        project: ai.project ?? fallbackProject,
-      });
+      result.push(ai);
     }
   }
 

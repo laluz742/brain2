@@ -110,11 +110,10 @@ describe("Brain2 Core Engine", () => {
       expect(p.startsWith("_brain/")).toBe(true);
     }
 
-    // Verify Karte.canvas is valid Obsidian Canvas JSON
-    const canvasRaw = files.get("_brain/Karte.canvas")?.content ?? "";
-    const canvas = JSON.parse(canvasRaw);
-    expect(Array.isArray(canvas.nodes)).toBe(true);
-    expect(canvas.nodes.some((n: { type: string }) => n.type === "group")).toBe(true);
+    // Verify AGENT_RULES.md is generated and covers whole-life areas
+    const rulesRaw = files.get("_brain/AGENT_RULES.md")?.content ?? "";
+    expect(rulesRaw).toContain("alle Lebensbereiche");
+    expect(rulesRaw).toContain("#sport");
 
     // Verify Fokus.md & Aufgaben.md contain the urgent task
     const fokus = files.get("_brain/Fokus.md")?.content ?? "";
@@ -418,5 +417,48 @@ describe("Brain2 Core Engine", () => {
       ])
     );
     expect(topic.innerRing[0].path).toBe("ZWP/Verteiler Idee.md");
+  });
+
+  it("detects Copilot (Kilian) delegated tasks, respects myName, prefix-free projectTags, and German dates", async () => {
+    const { mergeTasks, parseMarkdownTasks } = await import("../src/tasks");
+
+    const parsed = parseMarkdownTasks(
+      "# Meeting\n- [ ] Verteiler prüfen #vevin 24.12.2026\n- [ ] Freigabe einholen @Max #ZWP 28.12.2026\n",
+      "Inbox/Meeting.md",
+      ["Vevin", "ZWP"]
+    );
+    expect(parsed[0].project).toBe("Vevin");
+    expect(parsed[0].dueDate).toBe("2026-12-24");
+    expect(parsed[0].waiting).toBe(false);
+    expect(parsed[1].project).toBe("ZWP");
+    expect(parsed[1].assignee).toBe("Max");
+    expect(parsed[1].waiting).toBe(true);
+
+    const merged = mergeTasks(
+      [],
+      [
+        {
+          text: "Versende die Einladung für den ersten Teamtermin am Donnerstag, 7. Januar 2027, und füge eine kurze Agenda hinzu. (Kilian)",
+          dueDate: "2027-01-07",
+          done: false,
+          tags: [],
+          project: null,
+        },
+        {
+          text: "Architektur-Entwurf fertigstellen (Sascha)",
+          dueDate: null,
+          done: false,
+          tags: [],
+          project: null,
+        },
+      ],
+      "Vevin",
+      "Sascha"
+    );
+    expect(merged[0].assignee).toBe("Kilian");
+    expect(merged[0].waiting).toBe(true);
+    expect(merged[0].text.endsWith("(Kilian)")).toBe(false);
+    expect(merged[1].assignee).toBeNull();
+    expect(merged[1].waiting).toBe(false);
   });
 });
