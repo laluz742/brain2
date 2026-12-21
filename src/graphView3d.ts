@@ -1,4 +1,4 @@
-import { ItemView, WorkspaceLeaf } from "obsidian";
+import { ItemView, Platform, WorkspaceLeaf } from "obsidian";
 import { buildTaskSubgraph, buildTopicSubgraph, computeNoteProminence } from "./graph";
 import type Brain2Plugin from "./main";
 import { computeTaskEffectivePriority, formatPriorityLabel } from "./tasks";
@@ -58,21 +58,66 @@ interface SimEdge {
   reason: string;
 }
 
-// Farbwelt: Violett – Magenta – Cyan (kräftig für Aktuelles, sanft verblasst für Archiv)
-const CLUSTER_PALETTE = [
-  "#9b6bff", // Violett
-  "#e052b8", // Magenta
-  "#28c7e0", // Cyan
-  "#7f78f5", // Indigo-Violett
-  "#d96be8", // Orchidee
-  "#2dd4bf", // Türkis-Cyan
-  "#b77cff", // Amethyst
-  "#56b9f2", // Helles Cyan
+type RGB = [number, number, number];
+
+// Fokus-Farbskala: Tiefes Dunkelblau-Violett (wenig Fokus) -> Indigo -> Cyan -> Magenta (brandheißer Fokus)
+const FOCUS_STOPS: Array<{ t: number; rgb: RGB }> = [
+  { t: 0.0, rgb: [45, 50, 104] },   // #2d3268 Tiefes Blau-Violett
+  { t: 0.28, rgb: [88, 69, 184] },  // #5845b8 Ruhiges Indigo-Violett
+  { t: 0.56, rgb: [34, 197, 220] }, // #22c5dc Klares Cyan
+  { t: 0.78, rgb: [184, 69, 232] }, // #b845e8 Violett-Magenta
+  { t: 1.0, rgb: [240, 56, 146] },  // #f03892 Brandheißes Magenta
 ];
 
-const TASK_URGENT_COLOR = "#f44786"; // klares Magenta-Rose
-const TASK_OPEN_COLOR = "#38d3e8"; // klares Cyan
-const ARCHIVED_COLOR = "#6e7482"; // sanft entsättigt im Hintergrund
+const ARCHIVED_RGB: RGB = [58, 64, 96]; // #3a4060 sanft verblasstes Nacht-Indigo
+const TASK_URGENT_COLOR = "#f03892";
+const TASK_OPEN_COLOR = "#22c5dc";
+const ARCHIVED_COLOR = "#3a4060";
+
+function rgbToHex([r, g, b]: RGB): string {
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function hexToRgb(hex: string): RGB {
+  const clean = hex.replace("#", "");
+  if (clean.length !== 6) return [120, 110, 210];
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function mixRgb(a: RGB, b: RGB, t: number): RGB {
+  const k = Math.max(0, Math.min(1, t));
+  return [
+    a[0] + (b[0] - a[0]) * k,
+    a[1] + (b[1] - a[1]) * k,
+    a[2] + (b[2] - a[2]) * k,
+  ];
+}
+
+function rgbaCss([r, g, b]: RGB, alpha: number): string {
+  return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${alpha})`;
+}
+
+function focusTemperatureColor(score: number, archived?: boolean): string {
+  if (archived) return rgbToHex(ARCHIVED_RGB);
+  const t = Math.max(0, Math.min(1, score));
+  for (let i = 0; i < FOCUS_STOPS.length - 1; i++) {
+    const a = FOCUS_STOPS[i];
+    const b = FOCUS_STOPS[i + 1];
+    if (t >= a.t && t <= b.t) {
+      const localT = (t - a.t) / Math.max(0.0001, b.t - a.t);
+      return rgbToHex(mixRgb(a.rgb, b.rgb, localT));
+    }
+  }
+  return rgbToHex(FOCUS_STOPS[FOCUS_STOPS.length - 1].rgb);
+}
 
 function hashSeed(str: string): number {
   let h = 2166136261;
@@ -107,8 +152,13 @@ export class Brain2GraphView extends ItemView {
   // Archiviertes ist standardmäßig sanft verblasst im Hintergrund sichtbar (nie verloren)
   private showArchivedInGraph = true;
   private showFocusPanel = true;
+  private mobileControlsOpen = false;
   private searchQuery = "";
 
+  private rootEl: HTMLElement | null = null;
+  private graphControlsEl: HTMLElement | null = null;
+  private focusToggleBtnEl: HTMLButtonElement | null = null;
+  private optionsToggleBtnEl: HTMLButtonElement | null = null;
   private graphContainerEl: HTMLElement | null = null;
   private focusPanelEl: HTMLElement | null = null;
   private resizerEl: HTMLElement | null = null;
@@ -152,6 +202,8 @@ export class Brain2GraphView extends ItemView {
   private lastX = 0;
   private lastY = 0;
   private lastPinchDist = 0;
+  private lastTouchMidX = 0;
+  private lastTouchMidY = 0;
 
   private animFrame: number | null = null;
   private simTicks = 0;
@@ -174,28 +226,70 @@ export class Brain2GraphView extends ItemView {
     return "brain";
   }
 
+  private isCompactViewport(): boolean {
+    const w = this.rootEl?.clientWidth || window.innerWidth;
+    const h = this.rootEl?.clientHeight || window.innerHeight;
+    return Platform.isPhone || w < 780 || (Platform.isMobile && h < 500);
+  }
+
+  private setFocusPanelOpen(open: boolean): void {
+    this.showFocusPanel = open;
+    this.focusToggleBtnEl?.toggleClass("is-active", open);
+    this.syncResponsiveState();
+    requestAnimationFrame(() => this.resizeCanvas());
+  }
+
+  private syncResponsiveState(): void {
+    const compact = this.isCompactViewport();
+    const isGraph = this.activeTab === "graph";
+    this.rootEl?.toggleClass("is-compact", compact);
+    this.rootEl?.toggleClass("is-mobile-device", Platform.isMobile);
+
+    this.focusToggleBtnEl?.toggleClass("is-hidden", !isGraph);
+    this.optionsToggleBtnEl?.toggleClass("is-hidden", !isGraph || !compact);
+    this.optionsToggleBtnEl?.toggleClass("is-active", this.mobileControlsOpen);
+
+    this.graphControlsEl?.toggleClass(
+      "is-hidden",
+      !isGraph || (compact && !this.mobileControlsOpen)
+    );
+
+    this.focusPanelEl?.toggleClass("is-hidden", !this.showFocusPanel);
+    this.focusPanelEl?.toggleClass("is-overlay", compact);
+    this.resizerEl?.toggleClass("is-hidden", !this.showFocusPanel || compact);
+
+    if (this.backBtnEl) {
+      const inSubMode =
+        this.graphMode === "cluster" || this.graphMode === "task" || this.graphMode === "topic";
+      this.backBtnEl.toggleClass("is-hidden", !isGraph || !inSubMode);
+    }
+  }
+
   async onOpen(): Promise<void> {
     const container = this.containerEl.children[1] as HTMLElement;
     container.empty();
     container.addClass("brain2-graph-root");
+    this.rootEl = container;
 
-    // Collapse focus panel automatically on narrow/mobile screens
-    if (window.innerWidth < 760) {
+    // Collapse focus panel & extra controls automatically on phones / narrow viewports
+    if (this.isCompactViewport()) {
       this.showFocusPanel = false;
+      this.mobileControlsOpen = false;
     }
 
     const toolbar = container.createDiv({ cls: "brain2-toolbar" });
-    const leftGroup = toolbar.createDiv({ cls: "brain2-toolbar-group" });
+    const primaryRow = toolbar.createDiv({ cls: "brain2-toolbar-primary" });
+    const tabsGroup = primaryRow.createDiv({ cls: "brain2-toolbar-group" });
 
-    this.tabGraphBtnEl = leftGroup.createEl("button", {
+    this.tabGraphBtnEl = tabsGroup.createEl("button", {
       cls: "brain2-btn is-active",
       text: "3D Graph",
     });
-    this.tabTasksBtnEl = leftGroup.createEl("button", {
+    this.tabTasksBtnEl = tabsGroup.createEl("button", {
       cls: "brain2-btn",
       text: "Aufgaben",
     });
-    this.tabTodayBtnEl = leftGroup.createEl("button", {
+    this.tabTodayBtnEl = tabsGroup.createEl("button", {
       cls: "brain2-btn",
       text: "Heute",
     });
@@ -204,25 +298,38 @@ export class Brain2GraphView extends ItemView {
     this.tabTasksBtnEl.addEventListener("click", () => this.switchTab("tasks"));
     this.tabTodayBtnEl.addEventListener("click", () => this.switchTab("today"));
 
-    this.backBtnEl = leftGroup.createEl("button", {
+    const primaryRight = primaryRow.createDiv({ cls: "brain2-toolbar-group" });
+
+    this.backBtnEl = primaryRight.createEl("button", {
       cls: "brain2-btn is-hidden",
       text: "← Überblick",
     });
     this.backBtnEl.addEventListener("click", () => this.exitFocusMode());
 
-    const focusToggleBtn = leftGroup.createEl("button", {
+    this.focusToggleBtnEl = primaryRight.createEl("button", {
       cls: `brain2-btn ${this.showFocusPanel ? "is-active" : ""}`,
-      text: "Fokus-Leiste",
+      text: Platform.isPhone ? "Fokus" : "Fokus-Leiste",
     });
-    focusToggleBtn.addEventListener("click", () => {
-      this.showFocusPanel = !this.showFocusPanel;
-      focusToggleBtn.toggleClass("is-active", this.showFocusPanel);
-      this.focusPanelEl?.toggleClass("is-hidden", !this.showFocusPanel);
-      this.resizerEl?.toggleClass("is-hidden", !this.showFocusPanel);
+    this.focusToggleBtnEl.addEventListener("click", () => {
+      this.setFocusPanelOpen(!this.showFocusPanel);
+    });
+
+    this.optionsToggleBtnEl = primaryRight.createEl("button", {
+      cls: "brain2-btn brain2-options-toggle is-hidden",
+      text: "⚙",
+    });
+    this.optionsToggleBtnEl.title = "Graph-Optionen & Suche ein-/ausblenden";
+    this.optionsToggleBtnEl.addEventListener("click", () => {
+      this.mobileControlsOpen = !this.mobileControlsOpen;
+      this.syncResponsiveState();
       requestAnimationFrame(() => this.resizeCanvas());
     });
 
-    const searchInput = leftGroup.createEl("input", {
+    // Secondary Graph Controls (collapsible on iPhone/compact, hidden on Aufgaben/Heute tabs)
+    this.graphControlsEl = toolbar.createDiv({ cls: "brain2-toolbar-extra" });
+    const leftExtra = this.graphControlsEl.createDiv({ cls: "brain2-toolbar-group" });
+
+    const searchInput = leftExtra.createEl("input", {
       cls: "brain2-search",
       type: "search",
       placeholder: "Suchen…",
@@ -249,9 +356,9 @@ export class Brain2GraphView extends ItemView {
       }
     });
 
-    this.statusLabelEl = leftGroup.createSpan({ cls: "brain2-pill-status", text: "Brain2" });
+    this.statusLabelEl = leftExtra.createSpan({ cls: "brain2-pill-status", text: "Brain2" });
 
-    const rightGroup = toolbar.createDiv({ cls: "brain2-toolbar-group" });
+    const rightGroup = this.graphControlsEl.createDiv({ cls: "brain2-toolbar-group" });
 
     this.modeAllBtnEl = rightGroup.createEl("button", {
       cls: "brain2-btn",
@@ -272,7 +379,7 @@ export class Brain2GraphView extends ItemView {
 
     const tasksToggleBtn = rightGroup.createEl("button", {
       cls: "brain2-btn",
-      text: "Aufgaben-Rauten",
+      text: "Aufgaben-Kristalle",
     });
     tasksToggleBtn.addEventListener("click", () => {
       this.showTasksInGraph = !this.showTasksInGraph;
@@ -322,7 +429,7 @@ export class Brain2GraphView extends ItemView {
       this.focusPanelEl.style.width = `${savedWidth}px`;
     }
 
-    // Drag-to-resize splitter
+    // Drag-to-resize splitter (desktop only)
     this.resizerEl = this.graphContainerEl.createDiv({
       cls: `brain2-resizer ${this.showFocusPanel ? "" : "is-hidden"}`,
     });
@@ -332,10 +439,12 @@ export class Brain2GraphView extends ItemView {
     this.canvasEl = this.graphStageEl.createEl("canvas", { cls: "brain2-canvas" });
     this.ctx = this.canvasEl.getContext("2d");
 
-    this.graphStageEl.createDiv({
-      cls: "brain2-hint",
-      text: "Klick auf Aufgabe/Cluster: Teil-Graph · Links: Drehen · Mitte: Pan · Rad: Zoom · Esc: Überblick",
-    });
+    if (!Platform.isMobile) {
+      this.graphStageEl.createDiv({
+        cls: "brain2-hint",
+        text: "Klick auf Aufgabe/Cluster: Teil-Graph · Links: Drehen · Mitte: Pan · Rad: Zoom · Esc: Überblick",
+      });
+    }
 
     this.inspectorEl = this.graphStageEl.createDiv({ cls: "brain2-inspector is-hidden" });
 
@@ -351,15 +460,20 @@ export class Brain2GraphView extends ItemView {
       if (
         e.key === "Escape" &&
         this.activeTab === "graph" &&
-        (this.graphMode === "cluster" || this.graphMode === "task")
+        (this.graphMode === "cluster" || this.graphMode === "task" || this.graphMode === "topic")
       ) {
         this.exitFocusMode();
       }
     };
     window.addEventListener("keydown", this.keydownHandler);
 
-    this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
+    this.resizeObserver = new ResizeObserver(() => {
+      this.syncResponsiveState();
+      this.resizeCanvas();
+    });
+    this.resizeObserver.observe(container);
     this.resizeObserver.observe(this.graphStageEl);
+    this.syncResponsiveState();
     this.resizeCanvas();
 
     this.updateModeButtons();
@@ -430,6 +544,7 @@ export class Brain2GraphView extends ItemView {
     this.graphContainerEl?.toggleClass("is-hidden", tab !== "graph");
     this.tasksViewEl?.toggleClass("is-hidden", tab !== "tasks");
     this.todayViewEl?.toggleClass("is-hidden", tab !== "today");
+    this.syncResponsiveState();
     if (tab === "tasks") {
       this.renderTasksView();
     } else if (tab === "today") {
@@ -440,10 +555,7 @@ export class Brain2GraphView extends ItemView {
   }
 
   private updateModeButtons(): void {
-    this.backBtnEl?.toggleClass(
-      "is-hidden",
-      this.graphMode !== "cluster" && this.graphMode !== "task" && this.graphMode !== "topic"
-    );
+    this.syncResponsiveState();
     this.modeAllBtnEl?.toggleClass("is-active", this.graphMode === "all");
   }
 
@@ -599,9 +711,11 @@ export class Brain2GraphView extends ItemView {
     visibleClusters.forEach((c, idx) => {
       const isClusterArchived =
         this.plugin.isProjectArchived(c.name) || (activeNoteCountByCluster.get(c.id) ?? 0) === 0;
-      const color = isClusterArchived
-        ? ARCHIVED_COLOR
-        : CLUSTER_PALETTE[idx % CLUSTER_PALETTE.length];
+      const openCount = openTasksByCluster.get(c.id) ?? 0;
+      const focusScore = isClusterArchived
+        ? 0.05
+        : Math.min(1, c.prominence + (openCount > 0 ? 0.14 : 0));
+      const color = focusTemperatureColor(focusScore, isClusterArchived);
       clusterColorById.set(c.id, color);
 
       const phi = Math.acos(1 - (2 * (idx + 0.5)) / totalC);
@@ -631,12 +745,12 @@ export class Brain2GraphView extends ItemView {
         name: c.name,
         summary: c.summary,
         color,
-        prominence: isClusterArchived ? 0.1 : c.prominence,
+        prominence: focusScore,
         tier: isClusterArchived ? "dormant" : c.tier,
         archived: isClusterArchived,
         anchor,
         noteCount: shownNoteCount,
-        openTaskCount: openTasksByCluster.get(c.id) ?? 0,
+        openTaskCount: openCount,
       });
     });
 
@@ -647,8 +761,8 @@ export class Brain2GraphView extends ItemView {
       if (sourceNote && task) {
         const sub = buildTaskSubgraph(sourceNote.path, task, notesByPath, edges);
         const srcCid = noteToClusterId.get(sourceNote.path) ?? "unassigned";
-        const srcColor = clusterColorById.get(srcCid) ?? CLUSTER_PALETTE[0];
         const taskId = `task:${sourceNote.path}#${this.focusedTaskRef.taskIndex}`;
+        const taskEff = computeTaskEffectivePriority(task, nowMs);
 
         // Center: the concrete task
         this.simNodes.push({
@@ -659,7 +773,9 @@ export class Brain2GraphView extends ItemView {
           title: task.text,
           summary: `Aufgabe aus ${sourceNote.title}`,
           clusterId: srcCid,
-          clusterColor: task.done ? "#7eb09b" : TASK_URGENT_COLOR,
+          clusterColor: task.done
+            ? focusTemperatureColor(0.2, true)
+            : focusTemperatureColor(Math.max(0.72, taskEff.score / 100), false),
           prominence: 1,
           tier: "urgent",
           dueDate: task.dueDate,
@@ -668,7 +784,7 @@ export class Brain2GraphView extends ItemView {
           project: task.project ?? null,
           pos: { x: 0, y: 0, z: 25 },
           vel: { x: 0, y: 0, z: 0 },
-          radius: 10,
+          radius: 11,
         });
 
         // Source note right next to the task
@@ -680,13 +796,13 @@ export class Brain2GraphView extends ItemView {
           title: sourceNote.title,
           summary: sourceNote.summary,
           clusterId: srcCid,
-          clusterColor: srcColor,
-          prominence: 0.95,
+          clusterColor: focusTemperatureColor(0.8, false),
+          prominence: 0.9,
           tier: "active",
           openTaskCount: sourceNote.tasks.filter((t) => !t.done).length,
           pos: { x: 0, y: -95, z: 10 },
           vel: { x: 0, y: 0, z: 0 },
-          radius: 8,
+          radius: 8.2,
         });
         this.simEdges.push({
           fromId: taskId,
@@ -703,6 +819,7 @@ export class Brain2GraphView extends ItemView {
           if (!n) return;
           const angle = (idx / innerCount) * Math.PI * 2 + 0.4;
           const cid = noteToClusterId.get(n.path) ?? "unassigned";
+          const role = this.plugin.getNoteRole(n.path);
           const nid = `note:${n.path}`;
           this.simNodes.push({
             id: nid,
@@ -711,9 +828,14 @@ export class Brain2GraphView extends ItemView {
             title: n.title,
             summary: n.summary,
             clusterId: cid,
-            clusterColor: clusterColorById.get(cid) ?? CLUSTER_PALETTE[0],
-            prominence: 0.8,
+            clusterColor: focusTemperatureColor(
+              role === "reference" ? 0.42 : 0.62,
+              role === "archived"
+            ),
+            prominence: 0.72,
             tier: "active",
+            archived: role === "archived",
+            reference: role === "reference",
             openTaskCount: n.tasks.filter((t) => !t.done).length,
             pos: {
               x: Math.cos(angle) * 145,
@@ -739,6 +861,7 @@ export class Brain2GraphView extends ItemView {
           if (!n) return;
           const angle = (idx / outerCount) * Math.PI * 2 + 0.9;
           const cid = noteToClusterId.get(n.path) ?? "unassigned";
+          const role = this.plugin.getNoteRole(n.path);
           const nid = `note:${n.path}`;
           this.simNodes.push({
             id: nid,
@@ -747,9 +870,11 @@ export class Brain2GraphView extends ItemView {
             title: n.title,
             summary: n.summary,
             clusterId: cid,
-            clusterColor: clusterColorById.get(cid) ?? CLUSTER_PALETTE[0],
-            prominence: 0.4,
+            clusterColor: focusTemperatureColor(0.24, role === "archived"),
+            prominence: 0.3,
             tier: "dormant",
+            archived: role === "archived",
+            reference: role === "reference",
             openTaskCount: n.tasks.filter((t) => !t.done).length,
             pos: {
               x: Math.cos(angle) * 245,
@@ -808,7 +933,7 @@ export class Brain2GraphView extends ItemView {
         subtitle: `${res.innerRing.length + res.outerRing.length} passende Bausteine`,
         summary: "Themen-Einstieg: eigene Notizen innen, Referenz & Archiv im äußeren Ring.",
         clusterId: "topic",
-        clusterColor: "#e052b8",
+        clusterColor: focusTemperatureColor(1.0, false),
         prominence: 1,
         tier: "urgent",
         pos: { x: 0, y: 0, z: 30 },
@@ -830,6 +955,7 @@ export class Brain2GraphView extends ItemView {
           const cid = noteToClusterId.get(n.path) ?? "unassigned";
           const role = this.plugin.getNoteRole(n.path);
           const nid = `note:${n.path}`;
+          const focusScore = isOuter ? 0.3 : Math.min(0.85, 0.55 + item.score * 0.3);
           this.simNodes.push({
             id: nid,
             kind: "note",
@@ -837,11 +963,8 @@ export class Brain2GraphView extends ItemView {
             title: n.title,
             summary: n.summary,
             clusterId: cid,
-            clusterColor:
-              role === "archived"
-                ? ARCHIVED_COLOR
-                : clusterColorById.get(cid) ?? CLUSTER_PALETTE[0],
-            prominence: isOuter ? 0.55 : 0.9,
+            clusterColor: focusTemperatureColor(focusScore, role === "archived"),
+            prominence: focusScore,
             tier: isOuter ? "dormant" : "active",
             archived: role === "archived",
             reference: role === "reference",
@@ -1013,9 +1136,14 @@ export class Brain2GraphView extends ItemView {
               .filter((e) => !e.task.done);
 
       const isBridge = activeCluster !== null && cid !== activeCluster.id;
-      const color = isNoteArch
-        ? ARCHIVED_COLOR
-        : clusterColorById.get(cid) ?? CLUSTER_PALETTE[0];
+      const noteFocusScore = isNoteArch
+        ? 0.05
+        : isNoteRef
+          ? Math.min(0.32, prom.score)
+          : isBridge
+            ? Math.min(0.38, prom.score)
+            : prom.score;
+      const color = focusTemperatureColor(noteFocusScore, isNoteArch);
 
       // Concise Top-Tag label for medium/far zoom in Gesamtnetz (avoids "only balloons")
       const topTags = (note.tags ?? []).slice(0, 2).map((t) => `#${t}`);
@@ -1052,14 +1180,14 @@ export class Brain2GraphView extends ItemView {
       const radius = isNoteArch
         ? 3.4
         : isNoteRef
-          ? 4.2
+          ? 4.4
           : isBridge
             ? 4.2
             : prom.tier === "urgent"
-              ? 7.6
+              ? 7.8
               : prom.tier === "active"
-                ? 6.0
-                : 4.6;
+                ? 6.2
+                : 4.8;
 
       this.simNodes.push({
         id: `note:${note.path}`,
@@ -1070,7 +1198,7 @@ export class Brain2GraphView extends ItemView {
         summary: note.summary,
         clusterId: cid,
         clusterColor: color,
-        prominence: isNoteArch ? 0.1 : prom.score,
+        prominence: noteFocusScore,
         tier: isBridge || isNoteArch || isNoteRef ? "dormant" : prom.tier,
         archived: isNoteArch,
         reference: isNoteRef,
@@ -1083,7 +1211,9 @@ export class Brain2GraphView extends ItemView {
       if (this.showTasksInGraph && !isBridge) {
         for (const { task, tIdx } of openTaskEntries) {
           const taskId = `task:${note.path}#${tIdx}`;
-          const taskUrgent = prom.nearestDueDays !== null && prom.nearestDueDays <= 3;
+          const eff = computeTaskEffectivePriority(task, nowMs);
+          const taskScore = Math.max(0.55, eff.score / 100);
+          const taskUrgent = eff.level === "critical" || (prom.nearestDueDays !== null && prom.nearestDueDays <= 3);
           this.simNodes.push({
             id: taskId,
             kind: "task",
@@ -1092,8 +1222,8 @@ export class Brain2GraphView extends ItemView {
             title: task.text,
             summary: `Aus ${note.title}`,
             clusterId: cid,
-            clusterColor: taskUrgent ? TASK_URGENT_COLOR : TASK_OPEN_COLOR,
-            prominence: taskUrgent ? 0.95 : 0.72,
+            clusterColor: focusTemperatureColor(taskScore, false),
+            prominence: taskScore,
             tier: taskUrgent ? "urgent" : "active",
             dueDate: task.dueDate,
             done: task.done,
@@ -1105,7 +1235,7 @@ export class Brain2GraphView extends ItemView {
               z: pos.z + 25,
             },
             vel: { x: 0, y: 0, z: 0 },
-            radius: taskUrgent ? 4.6 : 3.6,
+            radius: taskUrgent ? 5.2 : 4.2,
           });
 
           this.simEdges.push({
@@ -1202,7 +1332,12 @@ export class Brain2GraphView extends ItemView {
       return b.mtime - a.mtime;
     });
 
-    header.createSpan({ cls: "brain2-focus-count", text: `${openTasks.length} offen` });
+    const headRight = header.createDiv({ cls: "brain2-focus-header-right" });
+    headRight.createSpan({ cls: "brain2-focus-count", text: `${openTasks.length} offen` });
+    if (this.isCompactViewport()) {
+      const closeBtn = headRight.createEl("button", { cls: "brain2-close-btn", text: "×" });
+      closeBtn.addEventListener("click", () => this.setFocusPanelOpen(false));
+    }
 
     if (openTasks.length === 0) {
       panel.createDiv({
@@ -1238,6 +1373,9 @@ export class Brain2GraphView extends ItemView {
       });
 
       item.addEventListener("click", () => {
+        if (this.isCompactViewport()) {
+          this.setFocusPanelOpen(false);
+        }
         this.enterTaskSubgraph(t.notePath, t.taskIndex);
       });
     }
@@ -1474,10 +1612,17 @@ export class Brain2GraphView extends ItemView {
         activeFocusId !== null && (e.fromId === activeFocusId || e.toId === activeFocusId);
       const avgFade = depthAlpha((a.depth + b.depth) / 2);
 
+      const dx = b.sx - a.sx;
+      const dy = b.sy - a.sy;
+      const len = Math.hypot(dx, dy) || 1;
+      const bow = Math.min(20, len * 0.085);
+      const ctrlX = (a.sx + b.sx) * 0.5 - (dy / len) * bow;
+      const ctrlY = (a.sy + b.sy) * 0.5 + (dx / len) * bow;
+
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(a.sx, a.sy);
-      ctx.lineTo(b.sx, b.sy);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, b.sx, b.sy);
 
       if (e.type === "cluster") {
         ctx.strokeStyle = isHighlighted ? textColor : mutedColor;
@@ -1489,8 +1634,8 @@ export class Brain2GraphView extends ItemView {
         ctx.lineWidth = isHighlighted ? 1.6 : 1.1;
       } else if (e.type === "task") {
         ctx.strokeStyle = b.node.clusterColor;
-        ctx.globalAlpha = isHighlighted ? 0.75 : 0.3 * avgFade;
-        ctx.lineWidth = 1.0;
+        ctx.globalAlpha = isHighlighted ? 0.78 : 0.32 * avgFade;
+        ctx.lineWidth = 1.05;
       } else {
         ctx.setLineDash([3, 4]);
         ctx.strokeStyle = isHighlighted ? a.node.clusterColor : mutedColor;
@@ -1509,13 +1654,14 @@ export class Brain2GraphView extends ItemView {
       const dFade = depthAlpha(depth);
       const isFocused = node.id === this.selectedId || node.id === this.hoveredId;
       const isMatch = this.matchesSearch(node);
+      const baseRgb = hexToRgb(node.clusterColor);
 
       let alpha = isFocused
         ? 1
         : node.archived
-          ? Math.min(0.24, dFade * 0.28)
+          ? Math.min(0.28, dFade * 0.32)
           : node.tier === "dormant"
-            ? dFade * 0.5
+            ? dFade * 0.62
             : Math.min(1, dFade * 1.05);
       if (this.searchQuery && !isMatch) alpha = 0.08;
       else if (activeFocusId && !isFocused && !this.searchQuery) alpha *= 0.65;
@@ -1523,50 +1669,185 @@ export class Brain2GraphView extends ItemView {
       ctx.save();
       ctx.globalAlpha = alpha;
 
+      // Atmospheric focus halo for clusters & hot focus nodes
       if (
-        (!node.archived && node.kind === "cluster") ||
-        (this.graphMode === "task" && node.kind === "task")
+        !node.archived &&
+        (node.kind === "cluster" ||
+          (this.graphMode === "task" && node.kind === "task") ||
+          node.prominence >= 0.72)
       ) {
-        const aura = ctx.createRadialGradient(sx, sy, sr * 0.35, sx, sy, sr * 2.8);
-        aura.addColorStop(0, `${node.clusterColor}36`);
-        aura.addColorStop(1, `${node.clusterColor}00`);
+        const haloR = node.kind === "cluster" ? sr * 2.6 : sr * 2.1;
+        const aura = ctx.createRadialGradient(sx, sy, sr * 0.3, sx, sy, haloR);
+        aura.addColorStop(0, rgbaCss(baseRgb, 0.28));
+        aura.addColorStop(1, rgbaCss(baseRgb, 0));
         ctx.fillStyle = aura;
         ctx.beginPath();
-        ctx.arc(sx, sy, sr * 2.8, 0, Math.PI * 2);
+        ctx.arc(sx, sy, haloR, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      ctx.fillStyle = node.clusterColor;
-      ctx.beginPath();
-      if (node.kind === "task") {
-        ctx.moveTo(sx, sy - sr);
-        ctx.lineTo(sx + sr, sy);
-        ctx.lineTo(sx, sy + sr);
-        ctx.lineTo(sx - sr, sy);
-        ctx.closePath();
-      } else {
-        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+      // Subtle spatial contact shadow for depth cues (works in both light & dark themes)
+      if (!node.archived && sr >= 5) {
+        ctx.fillStyle = "rgba(16, 18, 42, 0.14)";
+        ctx.beginPath();
+        ctx.ellipse(sx + sr * 0.14, sy + sr * 0.22, sr * 0.96, sr * 0.88, 0, 0, Math.PI * 2);
+        ctx.fill();
       }
-      ctx.fill();
 
+      if (node.kind === "task") {
+        // Faceted 3D Crystal / Octahedron
+        const top = { x: sx, y: sy - sr * 1.28 };
+        const right = { x: sx + sr * 1.05, y: sy };
+        const bottom = { x: sx, y: sy + sr * 1.28 };
+        const left = { x: sx - sr * 1.05, y: sy };
+        const apex = { x: sx - sr * 0.14, y: sy - sr * 0.18 };
+
+        const facets: Array<{ pts: Array<{ x: number; y: number }>; col: RGB }> = [
+          { pts: [top, apex, left], col: mixRgb(baseRgb, [255, 255, 255], 0.58) },
+          { pts: [top, right, apex], col: mixRgb(baseRgb, [255, 255, 255], 0.16) },
+          { pts: [left, apex, bottom], col: mixRgb(baseRgb, [18, 16, 44], 0.2) },
+          { pts: [apex, right, bottom], col: mixRgb(baseRgb, [14, 12, 36], 0.46) },
+        ];
+        for (const f of facets) {
+          ctx.beginPath();
+          ctx.moveTo(f.pts[0].x, f.pts[0].y);
+          ctx.lineTo(f.pts[1].x, f.pts[1].y);
+          ctx.lineTo(f.pts[2].x, f.pts[2].y);
+          ctx.closePath();
+          ctx.fillStyle = rgbaCss(f.col, 1);
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.moveTo(top.x, top.y);
+        ctx.lineTo(right.x, right.y);
+        ctx.lineTo(bottom.x, bottom.y);
+        ctx.lineTo(left.x, left.y);
+        ctx.closePath();
+        ctx.strokeStyle = isFocused || (this.searchQuery && isMatch)
+          ? textColor
+          : "rgba(255, 255, 255, 0.35)";
+        ctx.lineWidth = isFocused ? 1.6 : 0.85;
+        ctx.stroke();
+      } else if (node.reference) {
+        // Faceted 3D Hexagon for external Clippings / Reference material
+        const hr = sr * 1.15;
+        const pts: Array<{ x: number; y: number }> = [];
+        for (let k = 0; k < 6; k++) {
+          const ang = (Math.PI / 3) * k - Math.PI / 6;
+          pts.push({ x: sx + Math.cos(ang) * hr, y: sy + Math.sin(ang) * hr });
+        }
+        const hexGrad = ctx.createLinearGradient(sx - hr, sy - hr, sx + hr, sy + hr);
+        hexGrad.addColorStop(0, rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.46), 1));
+        hexGrad.addColorStop(0.5, rgbaCss(baseRgb, 1));
+        hexGrad.addColorStop(1, rgbaCss(mixRgb(baseRgb, [16, 18, 44], 0.42), 1));
+
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let k = 1; k < 6; k++) ctx.lineTo(pts[k].x, pts[k].y);
+        ctx.closePath();
+        ctx.fillStyle = hexGrad;
+        ctx.fill();
+
+        if (sr >= 5) {
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(pts[4].x, pts[4].y);
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(pts[0].x, pts[0].y);
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(pts[2].x, pts[2].y);
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.2)";
+          ctx.lineWidth = 0.7;
+          ctx.stroke();
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let k = 1; k < 6; k++) ctx.lineTo(pts[k].x, pts[k].y);
+        ctx.closePath();
+        ctx.strokeStyle = isFocused || (this.searchQuery && isMatch)
+          ? textColor
+          : rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.3), 0.55);
+        ctx.lineWidth = isFocused ? 1.5 : 0.85;
+        ctx.stroke();
+      } else {
+        // Shaded 3D Glass Orb / Sphere for Clusters & Own Notes
+        const grad = ctx.createRadialGradient(
+          sx - sr * 0.34,
+          sy - sr * 0.36,
+          sr * 0.08,
+          sx,
+          sy,
+          sr
+        );
+        grad.addColorStop(0, rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.72), 1));
+        grad.addColorStop(0.36, rgbaCss(baseRgb, 1));
+        grad.addColorStop(0.84, rgbaCss(mixRgb(baseRgb, [18, 16, 46], 0.46), 1));
+        grad.addColorStop(1, rgbaCss(mixRgb(baseRgb, [42, 34, 92], 0.28), 1));
+
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp specular gloss dot on upper-left of orb
+        if (sr >= 6 && !node.archived) {
+          ctx.fillStyle = "rgba(255, 255, 255, 0.46)";
+          ctx.beginPath();
+          ctx.ellipse(
+            sx - sr * 0.32,
+            sy - sr * 0.34,
+            sr * 0.24,
+            sr * 0.14,
+            -Math.PI / 4,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+        }
+
+        // Delicate rim highlight or focus outline
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        if (isFocused || (this.searchQuery && isMatch)) {
+          ctx.strokeStyle = textColor;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        } else if (sr >= 6 && !node.archived) {
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+        }
+      }
+
+      // Open-task badge crystal dot on notes/clusters
       if (
         !node.archived &&
         node.kind !== "task" &&
         (node.openTaskCount ?? 0) > 0 &&
         !this.showTasksInGraph
       ) {
-        const dotR = Math.max(2.2, Math.min(4.5, sr * 0.26));
-        ctx.fillStyle = node.tier === "urgent" ? TASK_URGENT_COLOR : TASK_OPEN_COLOR;
+        const dotR = Math.max(2.4, Math.min(4.8, sr * 0.27));
+        const bx = sx + sr * 0.72;
+        const by = sy - sr * 0.72;
+        const badgeColor = node.tier === "urgent" ? TASK_URGENT_COLOR : TASK_OPEN_COLOR;
+        const bRgb = hexToRgb(badgeColor);
+        const bGrad = ctx.createRadialGradient(
+          bx - dotR * 0.3,
+          by - dotR * 0.3,
+          dotR * 0.1,
+          bx,
+          by,
+          dotR
+        );
+        bGrad.addColorStop(0, rgbaCss(mixRgb(bRgb, [255, 255, 255], 0.75), 1));
+        bGrad.addColorStop(1, rgbaCss(bRgb, 1));
+        ctx.fillStyle = bGrad;
         ctx.beginPath();
-        ctx.arc(sx + sr * 0.72, sy - sr * 0.72, dotR, 0, Math.PI * 2);
+        ctx.arc(bx, by, dotR, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      if (isFocused || (this.searchQuery && isMatch)) {
-        ctx.strokeStyle = textColor;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      }
       ctx.restore();
     }
 
@@ -1729,6 +2010,25 @@ export class Brain2GraphView extends ItemView {
     return null;
   }
 
+  private panByScreenDelta(dx: number, dy: number): void {
+    const factor = this.distance / 580;
+    const cosY = Math.cos(this.yaw);
+    const sinY = Math.sin(this.yaw);
+    const cosP = Math.cos(this.pitch);
+    const sinP = Math.sin(this.pitch);
+
+    const moveX = (-dx * cosY - dy * sinY * sinP) * factor;
+    const moveY = (-dy * cosP) * factor;
+    const moveZ = (dx * sinY - dy * cosY * sinP) * factor;
+
+    this.goalTarget.x += moveX;
+    this.goalTarget.y += moveY;
+    this.goalTarget.z += moveZ;
+    this.camTarget.x += moveX;
+    this.camTarget.y += moveY;
+    this.camTarget.z += moveZ;
+  }
+
   private bindInteractions(canvas: HTMLCanvasElement): void {
     canvas.addEventListener("auxclick", (e) => {
       if (e.button === 1) e.preventDefault();
@@ -1759,24 +2059,7 @@ export class Brain2GraphView extends ItemView {
         const dx = e.clientX - this.lastX;
         const dy = e.clientY - this.lastY;
         if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this.dragMoved = true;
-
-        const factor = this.distance / 580;
-        const cosY = Math.cos(this.yaw);
-        const sinY = Math.sin(this.yaw);
-        const cosP = Math.cos(this.pitch);
-        const sinP = Math.sin(this.pitch);
-
-        const moveX = (-dx * cosY - dy * sinY * sinP) * factor;
-        const moveY = (-dy * cosP) * factor;
-        const moveZ = (dx * sinY - dy * cosY * sinP) * factor;
-
-        this.goalTarget.x += moveX;
-        this.goalTarget.y += moveY;
-        this.goalTarget.z += moveZ;
-        this.camTarget.x += moveX;
-        this.camTarget.y += moveY;
-        this.camTarget.z += moveZ;
-
+        this.panByScreenDelta(dx, dy);
         this.lastX = e.clientX;
         this.lastY = e.clientY;
       } else if (this.dragMode === "orbit") {
@@ -1838,10 +2121,14 @@ export class Brain2GraphView extends ItemView {
       "touchstart",
       (e) => {
         if (e.touches.length === 2) {
+          this.dragMode = "none";
+          this.dragMoved = true;
           this.lastPinchDist = Math.hypot(
             e.touches[0].clientX - e.touches[1].clientX,
             e.touches[0].clientY - e.touches[1].clientY
           );
+          this.lastTouchMidX = (e.touches[0].clientX + e.touches[1].clientX) * 0.5;
+          this.lastTouchMidY = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
         }
       },
       { passive: true }
@@ -1851,15 +2138,32 @@ export class Brain2GraphView extends ItemView {
       "touchmove",
       (e) => {
         if (e.touches.length === 2) {
+          e.preventDefault();
           const dist = Math.hypot(
             e.touches[0].clientX - e.touches[1].clientX,
             e.touches[0].clientY - e.touches[1].clientY
           );
+          const midX = (e.touches[0].clientX + e.touches[1].clientX) * 0.5;
+          const midY = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
+
           if (this.lastPinchDist > 0) {
             const ratio = this.lastPinchDist / Math.max(10, dist);
             this.goalDistance = Math.max(55, Math.min(1800, this.goalDistance * ratio));
+            this.panByScreenDelta(midX - this.lastTouchMidX, midY - this.lastTouchMidY);
           }
           this.lastPinchDist = dist;
+          this.lastTouchMidX = midX;
+          this.lastTouchMidY = midY;
+        }
+      },
+      { passive: false }
+    );
+
+    canvas.addEventListener(
+      "touchend",
+      (e) => {
+        if (e.touches.length < 2) {
+          this.lastPinchDist = 0;
         }
       },
       { passive: true }
