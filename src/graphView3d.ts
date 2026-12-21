@@ -247,7 +247,6 @@ export class Brain2GraphView extends ItemView {
   private graphControlsEl: HTMLElement | null = null;
   private focusToggleBtnEl: HTMLButtonElement | null = null;
   private optionsToggleBtnEl: HTMLButtonElement | null = null;
-  private domainCycleBtnEl: HTMLButtonElement | null = null;
   private domainButtons: Partial<Record<"all" | "work" | "personal", HTMLButtonElement>> = {};
   private graphContainerEl: HTMLElement | null = null;
   private focusPanelEl: HTMLElement | null = null;
@@ -358,41 +357,25 @@ export class Brain2GraphView extends ItemView {
     return btn;
   }
 
-  private updateDomainCycleIcon(): void {
-    if (!this.domainCycleBtnEl) return;
-    const iconEl = this.domainCycleBtnEl.querySelector<HTMLElement>(".brain2-btn-icon");
-    if (iconEl) {
-      iconEl.empty();
-      const iconName =
-        this.domainFilter === "work"
-          ? "briefcase"
-          : this.domainFilter === "personal"
-            ? "heart"
-            : "layers";
-      setIcon(iconEl, iconName);
-    }
-    const label =
-      this.domainFilter === "work"
-        ? "Arbeit (ZWP)"
-        : this.domainFilter === "personal"
-          ? "Privat (inkl. precise)"
-          : "Alle Bereiche";
-    this.domainCycleBtnEl.title = `Bereich: ${label} (tippen zum Wechseln)`;
-    this.domainCycleBtnEl.setAttribute("aria-label", this.domainCycleBtnEl.title);
-    this.domainCycleBtnEl.toggleClass("is-active", this.domainFilter !== "all");
-  }
-
   private setDomainFilter(next: "all" | "work" | "personal"): void {
     this.domainFilter = next;
     (["all", "work", "personal"] as const).forEach((k) => {
       this.domainButtons[k]?.toggleClass("is-active", k === next);
     });
-    this.updateDomainCycleIcon();
+    if (this.graphMode === "task" || this.graphMode === "topic" || this.graphMode === "cluster") {
+      this.graphMode = "overview";
+      this.focusedClusterId = null;
+      this.focusedTaskRef = null;
+      this.focusedTopic = null;
+      this.updateModeButtons();
+    }
     this.selectedId = null;
     this.selectionHistory = [];
     this.rebuildSimulation();
     this.renderFocusPanel();
-    this.resetCamera();
+    if (this.activeTab === "tasks") this.renderTasksView();
+    if (this.activeTab === "today") this.renderTodayView();
+    if (this.activeTab === "graph") this.resetCamera();
   }
 
   private syncResponsiveState(): void {
@@ -402,7 +385,6 @@ export class Brain2GraphView extends ItemView {
     this.rootEl?.toggleClass("is-mobile-device", Platform.isMobile);
 
     this.focusToggleBtnEl?.toggleClass("is-hidden", !isGraph);
-    this.domainCycleBtnEl?.toggleClass("is-hidden", !isGraph || !compact);
     this.optionsToggleBtnEl?.toggleClass("is-hidden", !isGraph || !compact);
     this.optionsToggleBtnEl?.toggleClass("is-active", this.mobileControlsOpen);
 
@@ -438,6 +420,25 @@ export class Brain2GraphView extends ItemView {
     const primaryRow = toolbar.createDiv({ cls: "brain2-toolbar-primary" });
     const tabsGroup = primaryRow.createDiv({ cls: "brain2-toolbar-group" });
 
+    // 1. Global Focus / Domain Switcher first (applies to Heute, Aufgaben & Graph)
+    const domainGroup = tabsGroup.createDiv({ cls: "brain2-domain-group" });
+    (
+      [
+        ["work", "briefcase", "Arbeit (ZWP)"],
+        ["personal", "heart", "Privat (inkl. precise)"],
+        ["all", "layers", "Alle Bereiche"],
+      ] as const
+    ).forEach(([key, iconName, tip]) => {
+      const btn = this.createIconBtn(domainGroup, iconName, tip, {
+        cls: this.domainFilter === key ? "is-active" : "",
+      });
+      btn.addEventListener("click", () => this.setDomainFilter(key));
+      this.domainButtons[key] = btn;
+    });
+
+    tabsGroup.createSpan({ cls: "brain2-toolbar-sep" });
+
+    // 2. Application Views: Heute · Aufgaben · Graph
     this.tabTodayBtnEl = this.createIconBtn(tabsGroup, "sun", "Heute & Synthese");
     this.tabTasksBtnEl = this.createIconBtn(tabsGroup, "list-checks", "Aufgaben");
     this.tabGraphBtnEl = this.createIconBtn(tabsGroup, "waypoints", "3D Graph", {
@@ -482,6 +483,7 @@ export class Brain2GraphView extends ItemView {
 
     tabsGroup.createSpan({ cls: "brain2-toolbar-sep" });
 
+    // 3. Fokus-Leiste & Aktualisieren pair
     this.focusToggleBtnEl = this.createIconBtn(
       tabsGroup,
       "panel-left",
@@ -510,20 +512,6 @@ export class Brain2GraphView extends ItemView {
     });
     this.backBtnEl.addEventListener("click", () => this.exitFocusMode());
 
-    // Compact 1-tap domain toggle on iPhone / narrow screens (Arbeit -> Privat -> Alle)
-    this.domainCycleBtnEl = this.createIconBtn(
-      primaryRight,
-      "layers",
-      "Bereich: Alle Bereiche (tippen zum Wechseln)",
-      { cls: "is-hidden" }
-    );
-    this.domainCycleBtnEl.addEventListener("click", () => {
-      const order: Array<"all" | "work" | "personal"> = ["work", "personal", "all"];
-      const next = order[(order.indexOf(this.domainFilter) + 1) % order.length];
-      this.setDomainFilter(next);
-    });
-    this.updateDomainCycleIcon();
-
     this.optionsToggleBtnEl = this.createIconBtn(
       primaryRight,
       "sliders-horizontal",
@@ -539,21 +527,6 @@ export class Brain2GraphView extends ItemView {
     // Secondary Graph Controls (collapsible on iPhone/compact, hidden on Aufgaben/Heute tabs)
     this.graphControlsEl = toolbar.createDiv({ cls: "brain2-toolbar-extra" });
     const leftExtra = this.graphControlsEl.createDiv({ cls: "brain2-toolbar-group" });
-
-    const domainGroup = leftExtra.createDiv({ cls: "brain2-domain-group" });
-    (
-      [
-        ["work", "briefcase", "Arbeit (ZWP)"],
-        ["personal", "heart", "Privat (inkl. precise)"],
-        ["all", "layers", "Alle Bereiche"],
-      ] as const
-    ).forEach(([key, iconName, tip]) => {
-      const btn = this.createIconBtn(domainGroup, iconName, tip, {
-        cls: this.domainFilter === key ? "is-active" : "",
-      });
-      btn.addEventListener("click", () => this.setDomainFilter(key));
-      this.domainButtons[key] = btn;
-    });
 
     const searchInput = leftExtra.createEl("input", {
       cls: "brain2-search",
@@ -2762,6 +2735,7 @@ export class Brain2GraphView extends ItemView {
     const tagsSet = new Set<string>();
 
     for (const note of Object.values(this.plugin.data.notes)) {
+      if (!this.matchesDomainPath(note.path)) continue;
       const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
       const noteArchived = this.plugin.isNoteArchived(note.path);
       note.tasks.forEach((t, idx) => {
@@ -2791,6 +2765,13 @@ export class Brain2GraphView extends ItemView {
           effLevel: eff.level,
         });
       });
+    }
+
+    if (this.taskProjectFilter !== "all" && !projectsSet.has(this.taskProjectFilter)) {
+      this.taskProjectFilter = "all";
+    }
+    if (this.taskTagFilter !== "all" && !tagsSet.has(this.taskTagFilter)) {
+      this.taskTagFilter = "all";
     }
 
     const filterBar = root.createDiv({ cls: "brain2-tasks-filters" });
@@ -3083,6 +3064,7 @@ export class Brain2GraphView extends ItemView {
     const sevenDaysAgo = nowMs - 7 * 24 * 60 * 60 * 1000;
 
     for (const note of Object.values(this.plugin.data.notes)) {
+      if (!this.matchesDomainPath(note.path)) continue;
       if (this.plugin.isNoteArchived(note.path)) continue;
       const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
       if (this.plugin.isProjectArchived(clusterName)) continue;

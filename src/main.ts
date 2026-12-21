@@ -7,6 +7,7 @@ import {
 } from "obsidian";
 import { BrainEngine, VaultBridge, VaultFileInfo } from "./engine";
 import { BRAIN2_GRAPH_VIEW_TYPE, Brain2GraphView } from "./graphView3d";
+import { buildAufgabenMarkdown, buildHeuteMarkdown } from "./markdown";
 import { createProvider } from "./providers";
 import { Brain2SettingTab } from "./settings";
 import { toggleTaskInMarkdown } from "./tasks";
@@ -382,6 +383,34 @@ export default class Brain2Plugin extends Plugin {
     task.done = !task.done;
     await this.saveBrainData();
     this.refreshOpenGraphViews();
+
+    // Also keep _Today.md, Heute.md & Aufgaben.md immediately in sync (0 API cost)
+    const nowMs = Date.now();
+    const brainDir = this.data.settings.brainFolder.replace(/\/+$/, "");
+    const notesByPath = new Map(Object.entries(this.data.notes));
+    const archivedPathsSet = new Set(this.data.archivedPaths ?? []);
+    const archivedProjectsSet = new Set(this.data.archivedProjects ?? []);
+    const bridge = this.createVaultBridge();
+
+    const heuteMd = buildHeuteMarkdown(
+      this.data.clusters,
+      notesByPath,
+      brainDir,
+      nowMs,
+      archivedPathsSet,
+      archivedProjectsSet
+    );
+    const aufgabenMd = buildAufgabenMarkdown(
+      this.data.clusters,
+      notesByPath,
+      brainDir,
+      nowMs,
+      archivedPathsSet,
+      archivedProjectsSet
+    );
+    await bridge.writeBrainFile("_Today.md", heuteMd);
+    await bridge.writeBrainFile(`${brainDir}/Heute.md`, heuteMd);
+    await bridge.writeBrainFile(`${brainDir}/Aufgaben.md`, aufgabenMd);
   }
 
   async saveAssociation(fromPath: string, toPath: string, reason: string): Promise<void> {
