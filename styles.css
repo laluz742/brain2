@@ -51,6 +51,16 @@
   cursor: pointer;
 }
 
+.brain2-search {
+  font-size: 12px;
+  padding: 3px 8px;
+  width: 145px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
 .brain2-btn.is-active,
 .brain2-btn-primary {
   background: var(--interactive-accent);

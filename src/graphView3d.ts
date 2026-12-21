@@ -13,15 +13,17 @@ interface Vec3 {
 
 interface SimNode {
   id: string;
-  kind: "note" | "task";
+  kind: "cluster" | "note" | "task";
   path: string;
   taskIndex?: number;
   title: string;
+  subtitle?: string;
   summary: string;
   clusterId: string;
   clusterColor: string;
   prominence: number;
   tier: "urgent" | "active" | "dormant";
+  openTaskCount?: number;
   dueDate?: string | null;
   done?: boolean;
   tags?: string[];
@@ -40,12 +42,13 @@ interface SimCluster {
   tier: ClusterInfo["tier"];
   anchor: Vec3;
   noteCount: number;
+  openTaskCount: number;
 }
 
 interface SimEdge {
   fromId: string;
   toId: string;
-  type: "manual" | "auto" | "task";
+  type: "manual" | "auto" | "task" | "cluster";
   weight: number;
   reason: string;
 }
@@ -62,8 +65,8 @@ const CLUSTER_PALETTE = [
   "#b5939c", // Altrosa
 ];
 
-const TASK_URGENT_COLOR = "#c77d6b"; // ruhiges Terrakotta
-const TASK_OPEN_COLOR = "#c4ad7e"; // ruhiges Sand
+const TASK_URGENT_COLOR = "#c77d6b";
+const TASK_OPEN_COLOR = "#c4ad7e";
 
 function hashSeed(str: string): number {
   let h = 2166136261;
@@ -90,15 +93,20 @@ function rotatePoint(p: Vec3, yaw: number, pitch: number): Vec3 {
 
 export class Brain2GraphView extends ItemView {
   private activeTab: "graph" | "tasks" = "graph";
+  // Semantic zoom level: "overview" (Cluster spheres) | "cluster" (focused single cluster) | "all" (full network)
+  private graphMode: "overview" | "cluster" | "all" = "overview";
+  private focusedClusterId: string | null = null;
+  private showTasksInGraph = false;
+  private searchQuery = "";
+
   private graphStageEl: HTMLElement | null = null;
   private tasksViewEl: HTMLElement | null = null;
   private canvasEl: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private inspectorEl: HTMLElement | null = null;
   private statusLabelEl: HTMLElement | null = null;
-
-  private filterOnlyFocus = false;
-  private showTasksInGraph = true;
+  private backBtnEl: HTMLButtonElement | null = null;
+  private modeAllBtnEl: HTMLButtonElement | null = null;
 
   // Task list filter state
   private taskStatusFilter: "open" | "done" | "all" = "open";
@@ -110,13 +118,14 @@ export class Brain2GraphView extends ItemView {
   private simEdges: SimEdge[] = [];
   private projectedNodes: Array<{ node: SimNode; sx: number; sy: number; sr: number; depth: number }> = [];
 
-  // 3D Camera state (orbit + middle-mouse pan + zoom)
-  private yaw = 0.32;
-  private pitch = 0.2;
-  private distance = 760;
-  private panX = 0;
-  private panY = 0;
-  private autoRotate = true;
+  // True 3D Target Camera (CAD / Revit style)
+  private camTarget: Vec3 = { x: 0, y: 0, z: 0 };
+  private goalTarget: Vec3 = { x: 0, y: 0, z: 0 };
+  private yaw = 0.28;
+  private pitch = 0.18;
+  private distance = 680;
+  private goalDistance = 680;
+
   private selectedId: string | null = null;
   private hoveredId: string | null = null;
 
@@ -130,6 +139,7 @@ export class Brain2GraphView extends ItemView {
   private animFrame: number | null = null;
   private simTicks = 0;
   private resizeObserver: ResizeObserver | null = null;
+  private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
   constructor(leaf: WorkspaceLeaf, private readonly plugin: Brain2Plugin) {
     super(leaf);
@@ -152,7 +162,7 @@ export class Brain2GraphView extends ItemView {
     container.empty();
     container.addClass("brain2-graph-root");
 
-    // Minimal top bar
+    // Clean, minimal toolbar
     const toolbar = container.createDiv({ cls: "brain2-toolbar" });
     const leftGroup = toolbar.createDiv({ cls: "brain2-toolbar-group" });
 
@@ -181,13 +191,63 @@ export class Brain2GraphView extends ItemView {
     tabGraphBtn.addEventListener("click", () => switchTab("graph"));
     tabTasksBtn.addEventListener("click", () => switchTab("tasks"));
 
+    this.backBtnEl = leftGroup.createEl("button", {
+      cls: "brain2-btn is-hidden",
+      text: "← Alle Cluster",
+    });
+    this.backBtnEl.addEventListener("click", () => this.exitClusterFocus());
+
+    const searchInput = leftGroup.createEl("input", {
+      cls: "brain2-search",
+      type: "search",
+      placeholder: "Suchen…",
+    });
+    searchInput.addEventListener("input", () => {
+      this.searchQuery = searchInput.value.trim().toLowerCase();
+      if (this.searchQuery && this.graphMode === "overview") {
+        this.graphMode = "all";
+        this.modeAllBtnEl?.addClass("is-active");
+        this.rebuildSimulation();
+      }
+    });
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && this.searchQuery) {
+        const hit = this.simNodes.find((n) => this.matchesSearch(n));
+        if (hit) {
+          this.selectedId = hit.id;
+          this.flyTo(hit.pos, 260);
+          this.renderInspector();
+        }
+      } else if (e.key === "Escape") {
+        searchInput.value = "";
+        this.searchQuery = "";
+      }
+    });
+
     this.statusLabelEl = leftGroup.createSpan({ cls: "brain2-pill-status", text: "Brain2" });
 
     const rightGroup = toolbar.createDiv({ cls: "brain2-toolbar-group" });
 
+    this.modeAllBtnEl = rightGroup.createEl("button", {
+      cls: "brain2-btn",
+      text: "Gesamtnetz",
+    });
+    this.modeAllBtnEl.addEventListener("click", () => {
+      if (this.graphMode === "all") {
+        this.graphMode = "overview";
+        this.focusedClusterId = null;
+      } else {
+        this.graphMode = "all";
+        this.focusedClusterId = null;
+      }
+      this.updateModeButtons();
+      this.rebuildSimulation();
+      this.resetCamera();
+    });
+
     const tasksToggleBtn = rightGroup.createEl("button", {
-      cls: "brain2-btn is-active",
-      text: "Aufgaben im Graph",
+      cls: "brain2-btn",
+      text: "Aufgaben-Rauten",
     });
     tasksToggleBtn.addEventListener("click", () => {
       this.showTasksInGraph = !this.showTasksInGraph;
@@ -195,25 +255,8 @@ export class Brain2GraphView extends ItemView {
       this.rebuildSimulation();
     });
 
-    const filterBtn = rightGroup.createEl("button", {
-      cls: "brain2-btn",
-      text: "Nur Fokus",
-    });
-    filterBtn.addEventListener("click", () => {
-      this.filterOnlyFocus = !this.filterOnlyFocus;
-      filterBtn.toggleClass("is-active", this.filterOnlyFocus);
-      this.rebuildSimulation();
-    });
-
     const resetBtn = rightGroup.createEl("button", { cls: "brain2-btn", text: "Zentrieren" });
-    resetBtn.addEventListener("click", () => {
-      this.yaw = 0.32;
-      this.pitch = 0.2;
-      this.distance = 760;
-      this.panX = 0;
-      this.panY = 0;
-      this.autoRotate = true;
-    });
+    resetBtn.addEventListener("click", () => this.resetCamera());
 
     const syncBtn = rightGroup.createEl("button", { cls: "brain2-btn", text: "Aktualisieren" });
     syncBtn.addEventListener("click", async () => {
@@ -237,10 +280,9 @@ export class Brain2GraphView extends ItemView {
     this.canvasEl = this.graphStageEl.createEl("canvas", { cls: "brain2-canvas" });
     this.ctx = this.canvasEl.getContext("2d");
 
-    // Subtle control hint bottom-left
     this.graphStageEl.createDiv({
       cls: "brain2-hint",
-      text: "Links: Drehen · Mitte: Schieben (Pan) · Rad: Zoom",
+      text: "Klick auf Cluster: Eintauchen · Links: Drehen · Mitte: Pan · Rad: Zoom · Esc: Überblick",
     });
 
     this.inspectorEl = this.graphStageEl.createDiv({ cls: "brain2-inspector is-hidden" });
@@ -250,10 +292,18 @@ export class Brain2GraphView extends ItemView {
 
     this.bindInteractions(this.canvasEl);
 
+    this.keydownHandler = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && this.activeTab === "graph" && this.graphMode === "cluster") {
+        this.exitClusterFocus();
+      }
+    };
+    window.addEventListener("keydown", this.keydownHandler);
+
     this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
     this.resizeObserver.observe(this.graphStageEl);
     this.resizeCanvas();
 
+    this.updateModeButtons();
     this.rebuildSimulation();
     this.startLoop();
   }
@@ -262,6 +312,10 @@ export class Brain2GraphView extends ItemView {
     if (this.animFrame !== null) {
       cancelAnimationFrame(this.animFrame);
       this.animFrame = null;
+    }
+    if (this.keydownHandler) {
+      window.removeEventListener("keydown", this.keydownHandler);
+      this.keydownHandler = null;
     }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -274,6 +328,41 @@ export class Brain2GraphView extends ItemView {
     }
   }
 
+  private updateModeButtons(): void {
+    this.backBtnEl?.toggleClass("is-hidden", this.graphMode !== "cluster");
+    this.modeAllBtnEl?.toggleClass("is-active", this.graphMode === "all");
+  }
+
+  private flyTo(target: Vec3, dist: number): void {
+    this.goalTarget = { x: target.x, y: target.y, z: target.z };
+    this.goalDistance = dist;
+  }
+
+  private resetCamera(): void {
+    this.yaw = 0.28;
+    this.pitch = 0.18;
+    this.goalTarget = { x: 0, y: 0, z: 0 };
+    this.goalDistance = this.graphMode === "cluster" ? 420 : 680;
+  }
+
+  private enterClusterFocus(clusterId: string): void {
+    this.graphMode = "cluster";
+    this.focusedClusterId = clusterId;
+    this.selectedId = null;
+    this.updateModeButtons();
+    this.rebuildSimulation();
+    this.flyTo({ x: 0, y: 0, z: 0 }, 420);
+  }
+
+  private exitClusterFocus(): void {
+    this.graphMode = "overview";
+    this.focusedClusterId = null;
+    this.selectedId = null;
+    this.updateModeButtons();
+    this.rebuildSimulation();
+    this.flyTo({ x: 0, y: 0, z: 0 }, 680);
+  }
+
   private resizeCanvas(): void {
     if (!this.canvasEl || !this.graphStageEl) return;
     const rect = this.graphStageEl.getBoundingClientRect();
@@ -284,6 +373,21 @@ export class Brain2GraphView extends ItemView {
     if (this.ctx) {
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
+  }
+
+  private matchesSearch(node: SimNode): boolean {
+    if (!this.searchQuery) return true;
+    const q = this.searchQuery;
+    if (node.title.toLowerCase().includes(q)) return true;
+    if (node.summary.toLowerCase().includes(q)) return true;
+    if (node.project?.toLowerCase().includes(q)) return true;
+    if (node.tags?.some((t) => t.toLowerCase().includes(q))) return true;
+    const note = this.plugin.data.notes[node.path];
+    if (note) {
+      if (note.entities.some((e) => e.toLowerCase().includes(q))) return true;
+      if (note.tasks.some((t) => t.text.toLowerCase().includes(q))) return true;
+    }
+    return false;
   }
 
   private rebuildSimulation(): void {
@@ -303,7 +407,21 @@ export class Brain2GraphView extends ItemView {
     const clusterAnchorById = new Map<string, Vec3>();
     const noteToClusterId = new Map<string, string>();
 
-    // Spacious golden-spiral 3D constellation
+    let totalOpenTasks = 0;
+    const openTasksByCluster = new Map<string, number>();
+
+    for (const c of sortedClusters) {
+      let cOpen = 0;
+      for (const p of c.notePaths) {
+        noteToClusterId.set(p, c.id);
+        const n = notesByPath.get(p);
+        if (n) cOpen += n.tasks.filter((t) => !t.done).length;
+      }
+      openTasksByCluster.set(c.id, cOpen);
+      totalOpenTasks += cOpen;
+    }
+
+    // Spacious 3D placement of cluster centers
     const totalC = Math.max(1, sortedClusters.length);
     sortedClusters.forEach((c, idx) => {
       const color = CLUSTER_PALETTE[idx % CLUSTER_PALETTE.length];
@@ -311,13 +429,13 @@ export class Brain2GraphView extends ItemView {
 
       const phi = Math.acos(1 - (2 * (idx + 0.5)) / totalC);
       const theta = Math.PI * (1 + Math.sqrt(5)) * idx;
-      const spread = totalC <= 4 ? 220 : 320;
+      const spread = this.graphMode === "overview" ? 260 : totalC <= 4 ? 250 : 360;
+      const depthBias = c.tier === "urgent" ? 80 : c.tier === "active" ? 10 : -110;
 
-      const depthBias = c.tier === "urgent" ? 95 : c.tier === "active" ? 20 : -140;
       const anchor: Vec3 = {
         x: Math.sin(phi) * Math.cos(theta) * spread,
         y: Math.sin(phi) * Math.sin(theta) * (spread * 0.68),
-        z: Math.cos(phi) * (spread * 0.5) + depthBias,
+        z: Math.cos(phi) * (spread * 0.55) + depthBias,
       };
       clusterAnchorById.set(c.id, anchor);
 
@@ -330,39 +448,146 @@ export class Brain2GraphView extends ItemView {
         tier: c.tier,
         anchor,
         noteCount: c.notePaths.length,
+        openTaskCount: openTasksByCluster.get(c.id) ?? 0,
       });
-
-      for (const p of c.notePaths) {
-        noteToClusterId.set(p, c.id);
-      }
     });
 
-    const visibleNotePaths = new Set<string>();
-    let totalOpenTasks = 0;
-
-    for (const note of notesByPath.values()) {
-      const prom = computeNoteProminence(note, nowMs);
-      const openTaskEntries = note.tasks
-        .map((task, idx) => ({ task, idx }))
-        .filter((e) => !e.task.done);
-      totalOpenTasks += openTaskEntries.length;
-
-      if (this.filterOnlyFocus && prom.tier === "dormant" && openTaskEntries.length === 0) {
-        continue;
+    // MODE 1: OVERVIEW (Calm macro constellation of Cluster spheres + inter-cluster links)
+    if (this.graphMode === "overview") {
+      for (const sc of this.simClusters) {
+        const radius = Math.min(26, 12 + Math.sqrt(sc.noteCount) * 3.2);
+        this.simNodes.push({
+          id: `cluster:${sc.id}`,
+          kind: "cluster",
+          path: "",
+          title: sc.name,
+          subtitle: `${sc.noteCount} Notizen${sc.openTaskCount ? ` · ${sc.openTaskCount} Aufgaben` : ""}`,
+          summary: sc.summary,
+          clusterId: sc.id,
+          clusterColor: sc.color,
+          prominence: sc.prominence,
+          tier: sc.tier,
+          openTaskCount: sc.openTaskCount,
+          pos: { ...sc.anchor },
+          vel: { x: 0, y: 0, z: 0 },
+          radius,
+        });
       }
 
+      // Aggregate inter-cluster connections
+      const interMap = new Map<string, { a: string; b: string; count: number; weight: number }>();
+      for (const e of edges) {
+        const ca = noteToClusterId.get(e.from);
+        const cb = noteToClusterId.get(e.to);
+        if (!ca || !cb || ca === cb) continue;
+        const key = ca < cb ? `${ca}|${cb}` : `${cb}|${ca}`;
+        const cur = interMap.get(key) ?? { a: ca, b: cb, count: 0, weight: 0 };
+        cur.count++;
+        cur.weight += e.weight;
+        interMap.set(key, cur);
+      }
+
+      for (const item of interMap.values()) {
+        this.simEdges.push({
+          fromId: `cluster:${item.a}`,
+          toId: `cluster:${item.b}`,
+          type: "cluster",
+          weight: item.weight,
+          reason: `${item.count} Verbindungen zwischen Themen`,
+        });
+      }
+
+      this.simTicks = 40;
+      if (this.statusLabelEl) {
+        this.statusLabelEl.setText(
+          `Überblick · ${this.simClusters.length} Cluster · ${notesByPath.size} Notizen · ${totalOpenTasks} Aufgaben`
+        );
+      }
+      this.renderInspector();
+      return;
+    }
+
+    // MODE 2 (focused single cluster) or MODE 3 (full network)
+    const activeCluster =
+      this.graphMode === "cluster"
+        ? this.simClusters.find((c) => c.id === this.focusedClusterId) ?? null
+        : null;
+
+    const visibleNotePaths = new Set<string>();
+    const notesToShow: IndexedNote[] = [];
+
+    if (activeCluster) {
+      // Notes inside the focused cluster
+      for (const note of notesByPath.values()) {
+        if (noteToClusterId.get(note.path) === activeCluster.id) {
+          notesToShow.push(note);
+          visibleNotePaths.add(note.path);
+        }
+      }
+      // Also include directly connected bridge notes from outside (up to 6) for cross-topic context
+      let bridgeCount = 0;
+      for (const e of edges) {
+        if (bridgeCount >= 6) break;
+        const aIn = visibleNotePaths.has(e.from);
+        const bIn = visibleNotePaths.has(e.to);
+        if (aIn && !bIn) {
+          const other = notesByPath.get(e.to);
+          if (other) {
+            notesToShow.push(other);
+            visibleNotePaths.add(other.path);
+            bridgeCount++;
+          }
+        } else if (bIn && !aIn) {
+          const other = notesByPath.get(e.from);
+          if (other) {
+            notesToShow.push(other);
+            visibleNotePaths.add(other.path);
+            bridgeCount++;
+          }
+        }
+      }
+    } else {
+      for (const note of notesByPath.values()) {
+        notesToShow.push(note);
+        visibleNotePaths.add(note.path);
+      }
+    }
+
+    notesToShow.forEach((note, idx) => {
+      const prom = computeNoteProminence(note, nowMs);
+      const openTaskEntries = note.tasks
+        .map((task, tIdx) => ({ task, tIdx }))
+        .filter((e) => !e.task.done);
+
       const cid = noteToClusterId.get(note.path) ?? "unassigned";
-      const anchor = clusterAnchorById.get(cid) ?? { x: 0, y: 0, z: 0 };
+      const isBridge = activeCluster !== null && cid !== activeCluster.id;
       const color = clusterColorById.get(cid) ?? CLUSTER_PALETTE[0];
 
-      const s1 = hashSeed(note.path + "x") - 0.5;
-      const s2 = hashSeed(note.path + "y") - 0.5;
-      const s3 = hashSeed(note.path + "z") - 0.5;
-      const jitter = 85;
+      let pos: Vec3;
+      if (activeCluster) {
+        const angle = (idx / Math.max(1, notesToShow.length)) * Math.PI * 2;
+        const ring = isBridge ? 220 : 115;
+        pos = {
+          x: Math.cos(angle) * ring + (hashSeed(note.path + "x") - 0.5) * 40,
+          y: Math.sin(angle) * (ring * 0.72) + (hashSeed(note.path + "y") - 0.5) * 40,
+          z: (hashSeed(note.path + "z") - 0.5) * 110 + (isBridge ? -70 : 0),
+        };
+      } else {
+        const anchor = clusterAnchorById.get(cid) ?? { x: 0, y: 0, z: 0 };
+        pos = {
+          x: anchor.x + (hashSeed(note.path + "x") - 0.5) * 110,
+          y: anchor.y + (hashSeed(note.path + "y") - 0.5) * 110,
+          z: anchor.z + (hashSeed(note.path + "z") - 0.5) * 110,
+        };
+      }
 
-      // Subtle, refined node radii
-      const radius = prom.tier === "urgent" ? 6.8 : prom.tier === "active" ? 5.2 : 3.8;
-      visibleNotePaths.add(note.path);
+      const radius = isBridge
+        ? 4.2
+        : prom.tier === "urgent"
+          ? 7.2
+          : prom.tier === "active"
+            ? 5.6
+            : 4.2;
 
       this.simNodes.push({
         id: `note:${note.path}`,
@@ -373,25 +598,22 @@ export class Brain2GraphView extends ItemView {
         clusterId: cid,
         clusterColor: color,
         prominence: prom.score,
-        tier: prom.tier,
-        pos: {
-          x: anchor.x + s1 * jitter,
-          y: anchor.y + s2 * jitter,
-          z: anchor.z + s3 * jitter + (prom.tier === "urgent" ? 30 : 0),
-        },
+        tier: isBridge ? "dormant" : prom.tier,
+        openTaskCount: openTaskEntries.length,
+        pos,
         vel: { x: 0, y: 0, z: 0 },
         radius,
       });
 
-      if (this.showTasksInGraph) {
-        for (const { task, idx } of openTaskEntries) {
-          const taskId = `task:${note.path}#${idx}`;
+      if (this.showTasksInGraph && !isBridge) {
+        for (const { task, tIdx } of openTaskEntries) {
+          const taskId = `task:${note.path}#${tIdx}`;
           const taskUrgent = prom.nearestDueDays !== null && prom.nearestDueDays <= 3;
           this.simNodes.push({
             id: taskId,
             kind: "task",
             path: note.path,
-            taskIndex: idx,
+            taskIndex: tIdx,
             title: task.text,
             summary: `Aus ${note.title}`,
             clusterId: cid,
@@ -403,12 +625,12 @@ export class Brain2GraphView extends ItemView {
             tags: task.tags ?? [],
             project: task.project ?? null,
             pos: {
-              x: anchor.x + (hashSeed(taskId + "x") - 0.5) * 65,
-              y: anchor.y + (hashSeed(taskId + "y") - 0.5) * 65,
-              z: anchor.z + (taskUrgent ? 65 : 35),
+              x: pos.x + (hashSeed(taskId + "x") - 0.5) * 55,
+              y: pos.y + (hashSeed(taskId + "y") - 0.5) * 55,
+              z: pos.z + 25,
             },
             vel: { x: 0, y: 0, z: 0 },
-            radius: taskUrgent ? 5.2 : 4.0,
+            radius: taskUrgent ? 4.6 : 3.6,
           });
 
           this.simEdges.push({
@@ -420,7 +642,7 @@ export class Brain2GraphView extends ItemView {
           });
         }
       }
-    }
+    });
 
     for (const e of edges) {
       if (!visibleNotePaths.has(e.from) || !visibleNotePaths.has(e.to)) continue;
@@ -433,11 +655,17 @@ export class Brain2GraphView extends ItemView {
       });
     }
 
-    this.simTicks = 120;
+    this.simTicks = 110;
     if (this.statusLabelEl) {
-      this.statusLabelEl.setText(
-        `${visibleNotePaths.size} Notizen · ${totalOpenTasks} Aufgaben · ${this.simClusters.length} Cluster`
-      );
+      if (activeCluster) {
+        this.statusLabelEl.setText(
+          `${activeCluster.name} · ${activeCluster.noteCount} Notizen · ${activeCluster.openTaskCount} Aufgaben`
+        );
+      } else {
+        this.statusLabelEl.setText(
+          `Gesamtnetz · ${visibleNotePaths.size} Notizen · ${this.simClusters.length} Cluster`
+        );
+      }
     }
     this.renderInspector();
   }
@@ -449,59 +677,78 @@ export class Brain2GraphView extends ItemView {
     const anchorByCluster = new Map(this.simClusters.map((c) => [c.id, c.anchor]));
     const nodeById = new Map(this.simNodes.map((n) => [n.id, n]));
 
-    for (const n of this.simNodes) {
-      const anchor = anchorByCluster.get(n.clusterId) ?? { x: 0, y: 0, z: 0 };
-      const pull = n.kind === "task" ? 0.026 : 0.02;
-      const targetZ = anchor.z + (n.kind === "task" ? 45 : (n.prominence - 0.4) * 55);
-      n.vel.x += (anchor.x - n.pos.x) * pull;
-      n.vel.y += (anchor.y - n.pos.y) * pull;
-      n.vel.z += (targetZ - n.pos.z) * pull;
-    }
-
-    const count = this.simNodes.length;
-    for (let i = 0; i < count; i++) {
-      const a = this.simNodes[i];
-      for (let j = i + 1; j < count; j++) {
-        const b = this.simNodes[j];
-        const dx = a.pos.x - b.pos.x;
-        const dy = a.pos.y - b.pos.y;
-        const dz = a.pos.z - b.pos.z;
-        const distSq = dx * dx + dy * dy + dz * dz + 24;
-        const sameCluster = a.clusterId === b.clusterId;
-        const repulse = sameCluster ? 1100 : 2400;
-        const force = repulse / distSq;
-        const invDist = 1 / Math.sqrt(distSq);
-        const fx = dx * invDist * force;
-        const fy = dy * invDist * force;
-        const fz = dz * invDist * force;
-        a.vel.x += fx;
-        a.vel.y += fy;
-        a.vel.z += fz;
-        b.vel.x -= fx;
-        b.vel.y -= fy;
-        b.vel.z -= fz;
+    if (this.graphMode === "overview") {
+      // Gentle repulsion so cluster spheres stay nicely separated
+      for (let i = 0; i < this.simNodes.length; i++) {
+        const a = this.simNodes[i];
+        a.vel.x += -a.pos.x * 0.004;
+        a.vel.y += -a.pos.y * 0.004;
+        a.vel.z += -a.pos.z * 0.004;
+        for (let j = i + 1; j < this.simNodes.length; j++) {
+          const b = this.simNodes[j];
+          const dx = a.pos.x - b.pos.x;
+          const dy = a.pos.y - b.pos.y;
+          const dz = a.pos.z - b.pos.z;
+          const distSq = dx * dx + dy * dy + dz * dz + 40;
+          const force = 5200 / distSq;
+          const inv = 1 / Math.sqrt(distSq);
+          a.vel.x += dx * inv * force;
+          a.vel.y += dy * inv * force;
+          a.vel.z += dz * inv * force;
+          b.vel.x -= dx * inv * force;
+          b.vel.y -= dy * inv * force;
+          b.vel.z -= dz * inv * force;
+        }
       }
-    }
+    } else {
+      const focusedMode = this.graphMode === "cluster";
+      for (const n of this.simNodes) {
+        const anchor = focusedMode
+          ? { x: 0, y: 0, z: 0 }
+          : anchorByCluster.get(n.clusterId) ?? { x: 0, y: 0, z: 0 };
+        const pull = focusedMode ? 0.012 : 0.018;
+        n.vel.x += (anchor.x - n.pos.x) * pull;
+        n.vel.y += (anchor.y - n.pos.y) * pull;
+        n.vel.z += (anchor.z - n.pos.z) * pull;
+      }
 
-    for (const e of this.simEdges) {
-      const a = nodeById.get(e.fromId);
-      const b = nodeById.get(e.toId);
-      if (!a || !b) continue;
-      const dx = b.pos.x - a.pos.x;
-      const dy = b.pos.y - a.pos.y;
-      const dz = b.pos.z - a.pos.z;
-      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-      const desired = e.type === "task" ? 36 : e.type === "manual" ? 80 : 120;
-      const k = (dist - desired) * (e.type === "manual" ? 0.01 : 0.005);
-      const fx = (dx / dist) * k;
-      const fy = (dy / dist) * k;
-      const fz = (dz / dist) * k;
-      a.vel.x += fx;
-      a.vel.y += fy;
-      a.vel.z += fz;
-      b.vel.x -= fx;
-      b.vel.y -= fy;
-      b.vel.z -= fz;
+      for (let i = 0; i < this.simNodes.length; i++) {
+        const a = this.simNodes[i];
+        for (let j = i + 1; j < this.simNodes.length; j++) {
+          const b = this.simNodes[j];
+          const dx = a.pos.x - b.pos.x;
+          const dy = a.pos.y - b.pos.y;
+          const dz = a.pos.z - b.pos.z;
+          const distSq = dx * dx + dy * dy + dz * dz + 28;
+          const repulse = a.clusterId === b.clusterId ? 1500 : 2800;
+          const force = repulse / distSq;
+          const inv = 1 / Math.sqrt(distSq);
+          a.vel.x += dx * inv * force;
+          a.vel.y += dy * inv * force;
+          a.vel.z += dz * inv * force;
+          b.vel.x -= dx * inv * force;
+          b.vel.y -= dy * inv * force;
+          b.vel.z -= dz * inv * force;
+        }
+      }
+
+      for (const e of this.simEdges) {
+        const a = nodeById.get(e.fromId);
+        const b = nodeById.get(e.toId);
+        if (!a || !b) continue;
+        const dx = b.pos.x - a.pos.x;
+        const dy = b.pos.y - a.pos.y;
+        const dz = b.pos.z - a.pos.z;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+        const desired = e.type === "task" ? 40 : e.type === "manual" ? 90 : 130;
+        const k = (dist - desired) * (e.type === "manual" ? 0.01 : 0.005);
+        a.vel.x += (dx / dist) * k;
+        a.vel.y += (dy / dist) * k;
+        a.vel.z += (dz / dist) * k;
+        b.vel.x -= (dx / dist) * k;
+        b.vel.y -= (dy / dist) * k;
+        b.vel.z -= (dz / dist) * k;
+      }
     }
 
     for (const n of this.simNodes) {
@@ -517,9 +764,13 @@ export class Brain2GraphView extends ItemView {
   private startLoop(): void {
     const tick = () => {
       if (this.activeTab === "graph") {
-        if (this.autoRotate && this.dragMode === "none") {
-          this.yaw += 0.0012;
-        }
+        // Smooth camera flight toward goalTarget / goalDistance
+        const lerp = 0.14;
+        this.camTarget.x += (this.goalTarget.x - this.camTarget.x) * lerp;
+        this.camTarget.y += (this.goalTarget.y - this.camTarget.y) * lerp;
+        this.camTarget.z += (this.goalTarget.z - this.camTarget.z) * lerp;
+        this.distance += (this.goalDistance - this.distance) * lerp;
+
         this.stepPhysics();
         this.draw();
       }
@@ -536,8 +787,8 @@ export class Brain2GraphView extends ItemView {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = canvas.width / dpr;
     const height = canvas.height / dpr;
-    const cx = width / 2 + this.panX;
-    const cy = height / 2 + this.panY;
+    const cx = width / 2;
+    const cy = height / 2;
     const fov = 580;
 
     const styles = getComputedStyle(document.body);
@@ -552,22 +803,35 @@ export class Brain2GraphView extends ItemView {
       ctx.textAlign = "center";
       ctx.fillText(
         "Noch keine Einträge — klicke oben rechts auf „Neu aufbauen“.",
-        width / 2,
-        height / 2
+        cx,
+        cy
       );
       return;
     }
 
+    // Project relative to true 3D camera target!
     const project = (p: Vec3) => {
-      const r = rotatePoint(p, this.yaw, this.pitch);
+      const rel: Vec3 = {
+        x: p.x - this.camTarget.x,
+        y: p.y - this.camTarget.y,
+        z: p.z - this.camTarget.z,
+      };
+      const r = rotatePoint(rel, this.yaw, this.pitch);
       const z = r.z + this.distance;
-      const scale = fov / Math.max(120, z);
+      const scale = fov / Math.max(40, z);
       return {
         sx: cx + r.x * scale,
         sy: cy + r.y * scale,
         scale,
         depth: z,
       };
+    };
+
+    const depthAlpha = (depth: number): number => {
+      const near = Math.max(40, this.distance - 240);
+      const far = this.distance + 340;
+      const t = Math.max(0, Math.min(1, (depth - near) / Math.max(1, far - near)));
+      return 1 - t * 0.82;
     };
 
     const projById = new Map<
@@ -585,11 +849,12 @@ export class Brain2GraphView extends ItemView {
 
     for (const node of this.simNodes) {
       const p = project(node.pos);
+      if (p.depth <= 25) continue; // behind camera
       const item = {
         node,
         sx: p.sx,
         sy: p.sy,
-        sr: Math.max(2.5, node.radius * p.scale),
+        sr: Math.max(3, node.radius * p.scale),
         scale: p.scale,
         depth: p.depth,
       };
@@ -597,46 +862,7 @@ export class Brain2GraphView extends ItemView {
       projectedList.push(item);
     }
 
-    // 1. Very subtle, calm Cluster Halos
-    for (const cluster of this.simClusters) {
-      const members = projectedList.filter((p) => p.node.clusterId === cluster.id);
-      if (members.length === 0) continue;
-
-      let avgX = 0;
-      let avgY = 0;
-      for (const m of members) {
-        avgX += m.sx;
-        avgY += m.sy;
-      }
-      avgX /= members.length;
-      avgY /= members.length;
-
-      let maxR = 40;
-      for (const m of members) {
-        const d = Math.hypot(m.sx - avgX, m.sy - avgY) + m.sr + 18;
-        if (d > maxR) maxR = d;
-      }
-      maxR = Math.min(maxR, 175);
-
-      const haloAlpha = cluster.tier === "dormant" ? 0.03 : 0.065;
-      const hexA = Math.round(haloAlpha * 255).toString(16).padStart(2, "0");
-      const grad = ctx.createRadialGradient(avgX, avgY, 4, avgX, avgY, maxR);
-      grad.addColorStop(0, `${cluster.color}${hexA}`);
-      grad.addColorStop(1, `${cluster.color}00`);
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(avgX, avgY, maxR, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    const depthAlpha = (depth: number): number => {
-      const near = this.distance - 260;
-      const far = this.distance + 320;
-      const t = Math.max(0, Math.min(1, (depth - near) / Math.max(1, far - near)));
-      return 1 - t * 0.82; // 1.0 vorn → 0.18 weit hinten
-    };
-
-    // 2. Fine, calm edges with atmospheric depth fade
+    // 1. Edges with depth fade
     const activeFocusId = this.hoveredId ?? this.selectedId;
     for (const e of this.simEdges) {
       const a = projById.get(e.fromId);
@@ -652,25 +878,29 @@ export class Brain2GraphView extends ItemView {
       ctx.moveTo(a.sx, a.sy);
       ctx.lineTo(b.sx, b.sy);
 
-      if (e.type === "manual") {
+      if (e.type === "cluster") {
+        ctx.strokeStyle = isHighlighted ? textColor : mutedColor;
+        ctx.globalAlpha = isHighlighted ? 0.55 : 0.16 * avgFade;
+        ctx.lineWidth = Math.min(2.2, 0.8 + e.weight * 0.15);
+      } else if (e.type === "manual") {
         ctx.strokeStyle = isHighlighted ? a.node.clusterColor : textColor;
-        ctx.globalAlpha = isHighlighted ? 0.85 : 0.28 * avgFade;
+        ctx.globalAlpha = isHighlighted ? 0.85 : 0.3 * avgFade;
         ctx.lineWidth = isHighlighted ? 1.6 : 1.0;
       } else if (e.type === "task") {
         ctx.strokeStyle = b.node.clusterColor;
-        ctx.globalAlpha = isHighlighted ? 0.7 : 0.25 * avgFade;
+        ctx.globalAlpha = isHighlighted ? 0.7 : 0.22 * avgFade;
         ctx.lineWidth = 0.8;
       } else {
         ctx.setLineDash([3, 4]);
         ctx.strokeStyle = isHighlighted ? a.node.clusterColor : mutedColor;
-        ctx.globalAlpha = isHighlighted ? 0.6 : 0.14 * avgFade;
-        ctx.lineWidth = isHighlighted ? 1.2 : 0.7;
+        ctx.globalAlpha = isHighlighted ? 0.6 : 0.16 * avgFade;
+        ctx.lineWidth = isHighlighted ? 1.2 : 0.75;
       }
       ctx.stroke();
       ctx.restore();
     }
 
-    // 3. Nodes (back-to-front, clean & quiet with true 3D depth fade)
+    // 2. Nodes (painter's order: back-to-front)
     projectedList.sort((a, b) => b.depth - a.depth);
     this.projectedNodes = projectedList;
 
@@ -678,20 +908,27 @@ export class Brain2GraphView extends ItemView {
       const { node, sx, sy, sr, depth } = item;
       const dFade = depthAlpha(depth);
       const isFocused = node.id === this.selectedId || node.id === this.hoveredId;
-      const dimOthers = activeFocusId !== null && !isFocused;
-      const alpha = isFocused
-        ? 1
-        : (node.tier === "dormant" ? dFade * 0.55 : dFade) * (dimOthers ? 0.6 : 1);
+      const isMatch = this.matchesSearch(node);
+
+      let alpha = isFocused ? 1 : (node.tier === "dormant" ? dFade * 0.55 : dFade);
+      if (this.searchQuery && !isMatch) alpha = 0.08;
+      else if (activeFocusId && !isFocused && !this.searchQuery) alpha *= 0.65;
 
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = node.clusterColor;
 
-      if (isFocused) {
-        ctx.shadowColor = node.clusterColor;
-        ctx.shadowBlur = 10;
+      // Soft aura for Cluster spheres in Overview mode
+      if (node.kind === "cluster") {
+        const aura = ctx.createRadialGradient(sx, sy, sr * 0.4, sx, sy, sr * 2.6);
+        aura.addColorStop(0, `${node.clusterColor}28`);
+        aura.addColorStop(1, `${node.clusterColor}00`);
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr * 2.6, 0, Math.PI * 2);
+        ctx.fill();
       }
 
+      ctx.fillStyle = node.clusterColor;
       ctx.beginPath();
       if (node.kind === "task") {
         ctx.moveTo(sx, sy - sr);
@@ -704,23 +941,29 @@ export class Brain2GraphView extends ItemView {
       }
       ctx.fill();
 
-      if (isFocused) {
-        ctx.shadowBlur = 0;
+      // Subtle terracotta indicator dot if a note/cluster has open tasks
+      if (node.kind !== "task" && (node.openTaskCount ?? 0) > 0 && !this.showTasksInGraph) {
+        const dotR = Math.max(2.2, Math.min(4.5, sr * 0.26));
+        ctx.fillStyle = node.tier === "urgent" ? TASK_URGENT_COLOR : TASK_OPEN_COLOR;
+        ctx.beginPath();
+        ctx.arc(sx + sr * 0.72, sy - sr * 0.72, dotR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (isFocused || (this.searchQuery && isMatch)) {
         ctx.strokeStyle = textColor;
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = 1.5;
         ctx.stroke();
       }
       ctx.restore();
     }
 
-    // 4. Collision-free labels:
-    //    - Always show Cluster titles (spaced cleanly, never overlapping)
-    //    - Show individual node labels ONLY for hovered/selected node (or when zoomed in close)
+    // 3. Collision-free labels
     const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
     const canPlace = (x: number, y: number, w: number, h: number): boolean => {
-      const x1 = x - w / 2 - 4;
+      const x1 = x - w / 2 - 6;
       const y1 = y - h - 2;
-      const x2 = x + w / 2 + 4;
+      const x2 = x + w / 2 + 6;
       const y2 = y + 4;
       for (const b of placedBoxes) {
         if (x1 < b.x2 && x2 > b.x1 && y1 < b.y2 && y2 > b.y1) return false;
@@ -738,77 +981,56 @@ export class Brain2GraphView extends ItemView {
         ctx.textAlign = "center";
         ctx.fillStyle = textColor;
         const txt =
-          focused.node.title.length > 34
-            ? `${focused.node.title.slice(0, 33)}…`
+          focused.node.title.length > 36
+            ? `${focused.node.title.slice(0, 35)}…`
             : focused.node.title;
         const w = ctx.measureText(txt).width;
         const lx = focused.sx;
-        const ly = focused.sy - focused.sr - 8;
+        const ly = focused.sy - focused.sr - 9;
         placedBoxes.push({ x1: lx - w / 2 - 4, y1: ly - 14, x2: lx + w / 2 + 4, y2: ly + 4 });
         ctx.fillText(txt, lx, ly);
         ctx.restore();
       }
     }
 
-    // Priority 2: Cluster names (clean, calm, collision-checked)
-    const clusterCenters = this.simClusters
-      .map((cluster) => {
-        const members = projectedList.filter(
-          (p) => p.node.clusterId === cluster.id && p.node.kind === "note"
-        );
-        if (members.length === 0) return null;
-        let avgX = 0;
-        let minY = Infinity;
-        let avgDepth = 0;
-        for (const m of members) {
-          avgX += m.sx;
-          avgDepth += m.depth;
-          if (m.sy - m.sr < minY) minY = m.sy - m.sr;
-        }
-        return {
-          cluster,
-          x: avgX / members.length,
-          y: minY - 12,
-          depth: avgDepth / members.length,
-        };
-      })
-      .filter((c): c is NonNullable<typeof c> => c !== null)
-      .sort((a, b) => a.depth - b.depth);
+    // Priority 2: Overview cluster labels OR Focused-cluster note labels
+    const frontFirst = [...projectedList].reverse();
+    for (const item of frontFirst) {
+      const { node, sx, sy, sr, depth } = item;
+      if (node.id === activeFocusId) continue;
 
-    for (const cc of clusterCenters) {
+      const isMatch = this.matchesSearch(node);
+      if (this.searchQuery && !isMatch) continue;
+
+      const showInOverview = this.graphMode === "overview" && node.kind === "cluster";
+      const showInClusterFocus = this.graphMode === "cluster" && node.kind === "note";
+      const showInSearch = Boolean(this.searchQuery && isMatch);
+      const showWhenZoomed = this.graphMode === "all" && this.distance < 360 && node.kind === "note";
+
+      if (!showInOverview && !showInClusterFocus && !showInSearch && !showWhenZoomed) continue;
+
       ctx.save();
-      ctx.font = "500 12px sans-serif";
+      ctx.font = node.kind === "cluster" ? "500 13px sans-serif" : "12px sans-serif";
       ctx.textAlign = "center";
-      const w = ctx.measureText(cc.cluster.name).width;
-      if (canPlace(cc.x, cc.y, w, 15)) {
-        const cFade = depthAlpha(cc.depth);
-        ctx.globalAlpha = cc.cluster.tier === "dormant" ? cFade * 0.55 : cFade * 0.92;
-        ctx.fillStyle = cc.cluster.color;
-        ctx.fillText(cc.cluster.name, cc.x, cc.y);
+      const label =
+        node.title.length > 28 ? `${node.title.slice(0, 27)}…` : node.title;
+      const w = ctx.measureText(label).width;
+      const ly = sy + sr + 16;
+
+      if (canPlace(sx, ly, w, 16)) {
+        const dFade = depthAlpha(depth);
+        ctx.globalAlpha = node.tier === "dormant" ? dFade * 0.55 : dFade * 0.92;
+        ctx.fillStyle = node.kind === "cluster" ? node.clusterColor : textColor;
+        ctx.fillText(label, sx, ly);
+
+        if (node.kind === "cluster" && node.subtitle) {
+          ctx.font = "11px sans-serif";
+          ctx.fillStyle = mutedColor;
+          ctx.globalAlpha = dFade * 0.65;
+          ctx.fillText(node.subtitle, sx, ly + 14);
+        }
       }
       ctx.restore();
-    }
-
-    // Priority 3: Only when zoomed in closely (distance < 430), reveal foreground note titles cleanly
-    if (this.distance < 430) {
-      const frontNodes = [...projectedList].reverse();
-      for (const item of frontNodes) {
-        if (item.node.id === activeFocusId) continue;
-        if (item.node.kind === "task" && this.distance > 330) continue;
-        ctx.save();
-        ctx.font = "11px sans-serif";
-        ctx.textAlign = "center";
-        const short =
-          item.node.title.length > 24 ? `${item.node.title.slice(0, 23)}…` : item.node.title;
-        const w = ctx.measureText(short).width;
-        const ly = item.sy + item.sr + 13;
-        if (canPlace(item.sx, ly, w, 13)) {
-          ctx.globalAlpha = 0.72;
-          ctx.fillStyle = mutedColor;
-          ctx.fillText(short, item.sx, ly);
-        }
-        ctx.restore();
-      }
     }
   }
 
@@ -820,7 +1042,7 @@ export class Brain2GraphView extends ItemView {
 
     for (let i = this.projectedNodes.length - 1; i >= 0; i--) {
       const p = this.projectedNodes[i];
-      const hitR = Math.max(12, p.sr + 6);
+      const hitR = Math.max(14, p.sr + 6);
       if (Math.hypot(p.sx - x, p.sy - y) <= hitR) {
         return p.node;
       }
@@ -829,7 +1051,6 @@ export class Brain2GraphView extends ItemView {
   }
 
   private bindInteractions(canvas: HTMLCanvasElement): void {
-    // Prevent browser auto-scroll on middle mouse click
     canvas.addEventListener("auxclick", (e) => {
       if (e.button === 1) e.preventDefault();
     });
@@ -849,7 +1070,6 @@ export class Brain2GraphView extends ItemView {
         return;
       }
       this.dragMoved = false;
-      this.autoRotate = false;
       this.lastX = e.clientX;
       this.lastY = e.clientY;
       canvas.setPointerCapture(e.pointerId);
@@ -860,8 +1080,25 @@ export class Brain2GraphView extends ItemView {
         const dx = e.clientX - this.lastX;
         const dy = e.clientY - this.lastY;
         if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this.dragMoved = true;
-        this.panX += dx;
-        this.panY += dy;
+
+        // True 3D camera-aligned pan (shifts 3D camTarget so zoom always targets what you look at!)
+        const factor = this.distance / 580;
+        const cosY = Math.cos(this.yaw);
+        const sinY = Math.sin(this.yaw);
+        const cosP = Math.cos(this.pitch);
+        const sinP = Math.sin(this.pitch);
+
+        const moveX = (-dx * cosY - dy * sinY * sinP) * factor;
+        const moveY = (-dy * cosP) * factor;
+        const moveZ = (dx * sinY - dy * cosY * sinP) * factor;
+
+        this.goalTarget.x += moveX;
+        this.goalTarget.y += moveY;
+        this.goalTarget.z += moveZ;
+        this.camTarget.x += moveX;
+        this.camTarget.y += moveY;
+        this.camTarget.z += moveZ;
+
         this.lastX = e.clientX;
         this.lastY = e.clientY;
       } else if (this.dragMode === "orbit") {
@@ -885,21 +1122,39 @@ export class Brain2GraphView extends ItemView {
       canvas.style.cursor = "grab";
       if (wasOrbitClick) {
         const hit = this.hitTest(e.clientX, e.clientY);
+        if (hit && hit.kind === "cluster") {
+          this.enterClusterFocus(hit.clusterId);
+          return;
+        }
         this.selectedId = hit ? hit.id : null;
+        if (hit) {
+          this.flyTo(hit.pos, Math.min(this.goalDistance, 300));
+        }
         this.renderInspector();
       }
     });
 
+    canvas.addEventListener("dblclick", (e) => {
+      const hit = this.hitTest(e.clientX, e.clientY);
+      if (!hit) return;
+      if (hit.kind === "cluster") {
+        this.enterClusterFocus(hit.clusterId);
+      } else {
+        this.flyTo(hit.pos, 180);
+      }
+    });
+
+    // Smooth multiplicative zoom — allows zooming deep into any cluster/node without hitting a wall
     canvas.addEventListener(
       "wheel",
       (e) => {
         e.preventDefault();
-        this.distance = Math.max(220, Math.min(1500, this.distance + e.deltaY * 0.55));
+        const factor = Math.exp(e.deltaY * 0.0012);
+        this.goalDistance = Math.max(55, Math.min(1800, this.goalDistance * factor));
       },
       { passive: false }
     );
 
-    // Pinch zoom for iPad / iPhone
     canvas.addEventListener(
       "touchstart",
       (e) => {
@@ -922,8 +1177,8 @@ export class Brain2GraphView extends ItemView {
             e.touches[0].clientY - e.touches[1].clientY
           );
           if (this.lastPinchDist > 0) {
-            const delta = this.lastPinchDist - dist;
-            this.distance = Math.max(220, Math.min(1500, this.distance + delta * 1.4));
+            const ratio = this.lastPinchDist / Math.max(10, dist);
+            this.goalDistance = Math.max(55, Math.min(1800, this.goalDistance * ratio));
           }
           this.lastPinchDist = dist;
         }
@@ -943,7 +1198,7 @@ export class Brain2GraphView extends ItemView {
     }
 
     const node = this.simNodes.find((n) => n.id === this.selectedId);
-    if (!node) {
+    if (!node || node.kind === "cluster") {
       el.addClass("is-hidden");
       return;
     }
@@ -963,7 +1218,6 @@ export class Brain2GraphView extends ItemView {
       this.renderInspector();
     });
 
-    // If a Task diamond is selected, show direct live checkbox + tags + project + dueDate
     if (node.kind === "task" && typeof node.taskIndex === "number") {
       const taskRow = el.createEl("label", { cls: "brain2-task-check-row" });
       const cb = taskRow.createEl("input", { type: "checkbox" });
@@ -994,7 +1248,6 @@ export class Brain2GraphView extends ItemView {
       }
     }
 
-    // Tasks inside selected note (live checkable!)
     if (note && note.tasks.length > 0 && node.kind === "note") {
       const taskWrap = el.createDiv({ cls: "brain2-inspector-section" });
       taskWrap.createDiv({ cls: "brain2-inspector-label", text: "Aufgaben" });
@@ -1035,6 +1288,7 @@ export class Brain2GraphView extends ItemView {
         linkBtn.title = e.reason;
         linkBtn.addEventListener("click", () => {
           this.selectedId = other.id;
+          this.flyTo(other.pos, 260);
           this.renderInspector();
         });
       }
@@ -1093,7 +1347,6 @@ export class Brain2GraphView extends ItemView {
       });
     }
 
-    // Filter Bar
     const filterBar = root.createDiv({ cls: "brain2-tasks-filters" });
 
     const statusGroup = filterBar.createDiv({ cls: "brain2-toolbar-group" });
@@ -1142,7 +1395,6 @@ export class Brain2GraphView extends ItemView {
       this.renderTasksView();
     });
 
-    // Apply filters & sort
     const filtered = allTasks.filter((t) => {
       if (this.taskStatusFilter === "open" && t.done) return false;
       if (this.taskStatusFilter === "done" && !t.done) return false;
