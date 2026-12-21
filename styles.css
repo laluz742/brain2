@@ -868,5 +868,23 @@
   }
 }
 
+.brain2-modal-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: -4px;
+}
+
+.brain2-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.brain2-modal-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 
 

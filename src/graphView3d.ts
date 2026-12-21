@@ -10,7 +10,7 @@ import {
 import { buildTaskSubgraph, buildTopicSubgraph, computeNoteProminence } from "./graph";
 import type Brain2Plugin from "./main";
 import { computeTaskEffectivePriority, formatPriorityLabel } from "./tasks";
-import { ClusterInfo, IndexedNote, TaskPriority } from "./types";
+import { ClusterInfo, DomainScope, IndexedNote, TaskPriority } from "./types";
 
 export const BRAIN2_GRAPH_VIEW_TYPE = "brain2-3d-graph";
 
@@ -152,6 +152,18 @@ function isPrivatBucketPath(
     return true;
   }
   return isPersonalNotePath(notePath, workFolders, brainFolder);
+}
+
+export function matchesDomainScope(
+  notePath: string,
+  scope: DomainScope,
+  workFolders: string[] = ["ZWP", "precise"],
+  brainFolder = "_brain"
+): boolean {
+  if (scope === "all") return true;
+  if (isNeutralUnsortedPath(notePath)) return false;
+  const inPrivatBucket = isPrivatBucketPath(notePath, workFolders, brainFolder);
+  return scope === "personal" ? inPrivatBucket : !inPrivatBucket;
 }
 
 const ARCHIVED_RGB: RGB = [58, 64, 96]; // #3a4060 sanft verblasstes Nacht-Indigo
@@ -2970,16 +2982,28 @@ export class Brain2GraphView extends ItemView {
       text: "Dein ruhiger Überblick: Top-Aufgaben nach dynamischer Prio, Muster & Wochen-Synthese.",
     });
 
+    const scopeLabel =
+      this.domainFilter === "work"
+        ? "Arbeit"
+        : this.domainFilter === "personal"
+          ? "Privat"
+          : "Alle";
+    const activeSynth = this.plugin.getSynthesisForDomain(this.domainFilter);
+
     const headActions = head.createDiv({ cls: "brain2-toolbar-group" });
+    const synthBtnLabel =
+      this.domainFilter === "all"
+        ? "Wochen-Synthese erstellen"
+        : `Wochen-Synthese (${scopeLabel})`;
     const synthBtn = headActions.createEl("button", {
       cls: "brain2-btn brain2-btn-primary",
-      text: "Wochen-Synthese erstellen",
+      text: synthBtnLabel,
     });
     synthBtn.addEventListener("click", async () => {
       synthBtn.disabled = true;
       synthBtn.setText("Erstelle Synthese…");
       try {
-        await this.plugin.runWeeklySynthesis(true);
+        await this.plugin.runWeeklySynthesis(true, this.domainFilter);
         requestAnimationFrame(() => {
           this.todayViewEl
             ?.querySelector(".brain2-synth-card")
@@ -2987,11 +3011,11 @@ export class Brain2GraphView extends ItemView {
         });
       } finally {
         synthBtn.disabled = false;
-        synthBtn.setText("Wochen-Synthese erstellen");
+        synthBtn.setText(synthBtnLabel);
       }
     });
 
-    if (this.plugin.data.lastSynthesis?.markdown) {
+    if (activeSynth?.markdown) {
       const jumpSynthBtn = headActions.createEl("button", {
         cls: "brain2-btn",
         text: "Zur Synthese ↓",
@@ -3126,17 +3150,17 @@ export class Brain2GraphView extends ItemView {
       }
     }
 
-    // 2. Pattern & Weekly Synthesis Section
+    // 2. Pattern & Weekly Synthesis Section (domain-aware: Arbeit / Privat / Alle)
     const synthSec = wrap.createDiv({ cls: "brain2-today-card brain2-synth-card" });
     const synthHeader = synthSec.createDiv({ cls: "brain2-today-card-head" });
     synthHeader.createEl("h3", {
       cls: "brain2-today-section-title",
-      text: "Muster- & Wochen-Synthese (14 Tage)",
+      text: `Muster- & Wochen-Synthese · ${scopeLabel} (14 Tage)`,
     });
 
-    const lastSynth = this.plugin.data.lastSynthesis;
-    if (lastSynth?.markdown) {
-      const genDate = new Date(lastSynth.generatedAt).toLocaleString("de-DE", {
+    const synthFileName = this.plugin.getSynthesisFileName(this.domainFilter);
+    if (activeSynth?.markdown) {
+      const genDate = new Date(activeSynth.generatedAt).toLocaleString("de-DE", {
         day: "2-digit",
         month: "2-digit",
         hour: "2-digit",
@@ -3146,26 +3170,26 @@ export class Brain2GraphView extends ItemView {
       synthMeta.createSpan({ cls: "brain2-focus-count", text: `Stand ${genDate}` });
       const openSynthBtn = synthMeta.createEl("button", {
         cls: "brain2-mini-btn",
-        text: "Synthese.md öffnen",
+        text: `${synthFileName} öffnen`,
       });
       openSynthBtn.addEventListener("click", async () => {
         const brainDir = this.plugin.data.settings.brainFolder.replace(/\/+$/, "");
-        await this.app.workspace.openLinkText(`${brainDir}/Synthese.md`, "", false);
+        await this.app.workspace.openLinkText(`${brainDir}/${synthFileName}`, "", false);
       });
 
       const bodyEl = synthSec.createDiv({ cls: "brain2-synth-body markdown-rendered" });
       const brainDir = this.plugin.data.settings.brainFolder.replace(/\/+$/, "");
       void MarkdownRenderer.render(
         this.app,
-        lastSynth.markdown,
+        activeSynth.markdown,
         bodyEl,
-        `${brainDir}/Synthese.md`,
+        `${brainDir}/${synthFileName}`,
         this
       );
     } else {
       synthSec.createDiv({
         cls: "brain2-today-sub",
-        text: "Noch keine Wochen-Synthese erstellt. Klicke oben auf „Wochen-Synthese erstellen“, um wiederkehrende Themen, Projekt-Berührungen und offene Fragen aus deinen letzten 14 Tagen herauszufiltern.",
+        text: `Noch keine Wochen-Synthese für „${scopeLabel}“ erstellt. Klicke oben auf „${synthBtnLabel}“, um wiederkehrende Themen, Zusammenhänge und offene Fragen aus deinen letzten 14 Tagen herauszufiltern.`,
       });
     }
 

@@ -110,6 +110,8 @@ export interface SavedAssociation {
   createdAt: number;
 }
 
+export type DomainScope = "all" | "work" | "personal";
+
 export interface BrainPersistedData {
   settings: BrainSettings;
   notes: Record<string, IndexedNote>;
@@ -120,6 +122,7 @@ export interface BrainPersistedData {
   archivedProjects: string[];
   referencePaths: string[];
   lastSynthesis?: WeeklySynthesis | null;
+  synthesesByDomain?: Partial<Record<DomainScope, WeeklySynthesis>>;
   queue: PendingJob[];
   lastClusteredAt: number;
 }

@@ -10,7 +10,9 @@
  * Safe by design: never overwrites existing user notes; writes new agent notes into Inbox/.
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -18,6 +20,12 @@ function parseArgs(argv) {
   let vaultPath = process.env.BRAIN2_VAULT_PATH || "";
   let brainFolder = process.env.BRAIN2_BRAIN_FOLDER || "_brain";
   let inboxFolder = process.env.BRAIN2_INBOX_FOLDER || "Inbox";
+  let httpMode = process.env.BRAIN2_HTTP === "1" || process.env.BRAIN2_HTTP === "true";
+  let host = process.env.BRAIN2_HOST || "127.0.0.1";
+  let port = Number(process.env.BRAIN2_PORT || 8787);
+  let apiToken = process.env.BRAIN2_API_TOKEN || "";
+  let publicUrl = process.env.BRAIN2_PUBLIC_URL || "";
+
   for (let i = 2; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--vault" && argv[i + 1]) {
@@ -26,12 +34,27 @@ function parseArgs(argv) {
       brainFolder = argv[++i];
     } else if (arg === "--inbox-folder" && argv[i + 1]) {
       inboxFolder = argv[++i];
+    } else if (arg === "--http") {
+      httpMode = true;
+    } else if (arg === "--host" && argv[i + 1]) {
+      host = argv[++i];
+    } else if (arg === "--port" && argv[i + 1]) {
+      port = Number(argv[++i]) || 8787;
+    } else if (arg === "--token" && argv[i + 1]) {
+      apiToken = argv[++i];
+    } else if (arg === "--public-url" && argv[i + 1]) {
+      publicUrl = argv[++i];
     }
   }
   return {
     vaultPath: vaultPath ? path.resolve(vaultPath) : "",
     brainFolder: brainFolder.replace(/^\/+|\/+$/g, ""),
     inboxFolder: inboxFolder.replace(/^\/+|\/+$/g, ""),
+    httpMode,
+    host,
+    port,
+    apiToken: apiToken.trim(),
+    publicUrl: publicUrl.replace(/\/+$/, ""),
   };
 }
 
@@ -511,18 +534,139 @@ function handleRequest(req) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on("line", (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  try {
-    const req = JSON.parse(trimmed);
-    handleRequest(req);
-  } catch (err) {
-    send({
-      jsonrpc: "2.0",
-      id: null,
-      error: { code: -32700, message: `Parse error: ${err?.message || String(err)}` },
+function verifyBearerToken(authHeader, expectedToken) {
+  if (!authHeader || !expectedToken) return false;
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  if (!match) return false;
+  const provided = Buffer.from(match[1].trim(), "utf8");
+  const expected = Buffer.from(expectedToken, "utf8");
+  if (provided.length !== expected.length) return false;
+  return crypto.timingSafeEqual(provided, expected);
+}
+
+function readJsonBody(req, maxBytes = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("Request-Body zu groß (max. 1 MB)."));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
     });
+    req.on("end", () => {
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(new Error("Ungültiges JSON im Request-Body."));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+function startHttpServer() {
+  ensureVaultConfigured();
+  if (!CONFIG.apiToken || CONFIG.apiToken.length < 16) {
+    console.error(
+      "Fehler: Im --http Modus ist ein sicherer --token (mind. 16 Zeichen) oder BRAIN2_API_TOKEN Pflicht."
+    );
+    process.exit(1);
   }
-});
+
+  const server = http.createServer(async (req, res) => {
+    const urlObj = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    const pathname = urlObj.pathname.replace(/\/+$/, "") || "/";
+    const method = (req.method || "GET").toUpperCase();
+
+    if (method === "GET" && pathname === "/health") {
+      sendJson(res, 200, { ok: true, service: "brain2-remote" });
+      return;
+    }
+
+    if (!verifyBearerToken(req.headers.authorization, CONFIG.apiToken)) {
+      sendJson(res, 401, { ok: false, error: "Unauthorized: gültiger Bearer-Token erforderlich." });
+      return;
+    }
+
+    try {
+      if (method === "GET" && pathname === "/api/rules") {
+        sendJson(res, 200, { ok: true, result: handleRules() });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/briefing") {
+        const inc = urlObj.searchParams.get("include_synthesis");
+        const include_synthesis = inc === null ? true : inc !== "false";
+        sendJson(res, 200, { ok: true, result: handleBriefing({ include_synthesis }) });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/search") {
+        const query = urlObj.searchParams.get("query") || "";
+        const limit = Number(urlObj.searchParams.get("limit") || 8);
+        sendJson(res, 200, { ok: true, result: handleSearch({ query, limit }) });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/capture") {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, { ok: true, result: handleCapture(body) });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/complete-task") {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, { ok: true, result: handleCompleteTask(body) });
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: `Unbekannter Endpunkt: ${method} ${pathname}` });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+    }
+  });
+
+  server.listen(CONFIG.port, CONFIG.host, () => {
+    console.log(
+      `brain² Remote-GPT Server läuft auf http://${CONFIG.host}:${CONFIG.port} (Vault: ${CONFIG.vaultPath})`
+    );
+  });
+}
+
+if (CONFIG.httpMode) {
+  startHttpServer();
+} else {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      const req = JSON.parse(trimmed);
+      handleRequest(req);
+    } catch (err) {
+      send({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: `Parse error: ${err?.message || String(err)}` },
+      });
+    }
+  });
+}

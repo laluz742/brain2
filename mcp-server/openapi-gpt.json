@@ -1,0 +1,201 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "brain² Second Brain API",
+    "description": "Sicherer Remote-Zugang zu deinem persönlichen Obsidian brain² Second Brain (Regeln lesen, Tagesbriefing, Suche, Notizen/Aufgaben erfassen & Aufgaben abhaken).",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://DEIN-RASPI.DEIN-TAILNET.ts.net"
+    }
+  ],
+  "paths": {
+    "/api/rules": {
+      "get": {
+        "operationId": "getBrainRules",
+        "summary": "Liest AGENT_RULES.md (Projekte, Ordnerstruktur Beruf vs. Privat, Tags & Aufgaben-Syntax)",
+        "responses": {
+          "200": {
+            "description": "Aktuelle brain²-Regeln",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/briefing": {
+      "get": {
+        "operationId": "getBrainBriefing",
+        "summary": "Liest _Today.md, aktuelle Prioritäten und die Wochen-Synthese",
+        "parameters": [
+          {
+            "name": "include_synthesis",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean", "default": true },
+            "description": "Ob die Wochen-Synthese mitgeliefert werden soll"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tagesbriefing",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/search": {
+      "get": {
+        "operationId": "searchBrain",
+        "summary": "Durchsucht Notizen, Zusammenfassungen, Entitäten und #Tags im Vault",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "Suchbegriffe oder Thema"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "default": 8 },
+            "description": "Maximale Trefferzahl"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Suchergebnisse",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/capture": {
+      "post": {
+        "operationId": "captureNote",
+        "summary": "Speichert eine neue strukturierte Markdown-Notiz inkl. Aufgaben und [[Verknüpfungen]] im Vault (überschreibt nie bestehende Notizen)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["title", "content"],
+                "properties": {
+                  "title": { "type": "string", "description": "Kurzer, klarer Titel" },
+                  "content": { "type": "string", "description": "Markdown-Inhalt / Zusammenfassung" },
+                  "project": { "type": "string", "description": "Projektname (optional)" },
+                  "tags": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Themen-Tags ohne #"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": ["active", "reference", "archived"],
+                    "description": "active (eigene Gedanken), reference (externe Quelle), archived"
+                  },
+                  "source": { "type": "string", "description": "Herkunft, z. B. chatgpt-iphone" },
+                  "folder": {
+                    "type": "string",
+                    "description": "Zielordner im Vault (z. B. Inbox, ZWP/..., _wkt, precise/...)"
+                  },
+                  "links": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Bestehende Notiztitel für [[Verknüpfungen]]"
+                  },
+                  "tasks": {
+                    "type": "array",
+                    "description": "Aufgaben als Objekte mit text, priority, project, due_date, tags",
+                    "items": {
+                      "type": "object",
+                      "required": ["text"],
+                      "properties": {
+                        "text": { "type": "string" },
+                        "priority": {
+                          "type": "string",
+                          "enum": ["high", "medium", "low", "hoch", "mittel", "niedrig"]
+                        },
+                        "project": { "type": "string" },
+                        "due_date": { "type": "string", "description": "YYYY-MM-DD" },
+                        "tags": { "type": "array", "items": { "type": "string" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Gespeicherte Notiz",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/complete-task": {
+      "post": {
+        "operationId": "completeTask",
+        "summary": "Hakt eine konkrete offene Aufgabe (- [ ] -> - [x]) sicher in einer bestehenden Notiz ab",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["note_path", "task_query"],
+                "properties": {
+                  "note_path": { "type": "string", "description": "Relativer Pfad zur Notiz im Vault" },
+                  "task_query": { "type": "string", "description": "Eindeutiger Textteil der Aufgabe" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bestätigung",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiResponse" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiResponse": {
+        "type": "object",
+        "properties": {
+          "ok": { "type": "boolean" },
+          "result": { "type": "string" },
+          "error": { "type": "string" }
+        }
+      }
+    }
+  }
+}
