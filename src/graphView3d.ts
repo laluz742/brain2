@@ -1,7 +1,7 @@
 import { ItemView, WorkspaceLeaf } from "obsidian";
 import { computeNoteProminence } from "./graph";
 import type Brain2Plugin from "./main";
-import { ClusterInfo, GraphEdge, IndexedNote } from "./types";
+import { ClusterInfo, IndexedNote } from "./types";
 
 export const BRAIN2_GRAPH_VIEW_TYPE = "brain2-3d-graph";
 
@@ -15,6 +15,7 @@ interface SimNode {
   id: string;
   kind: "note" | "task";
   path: string;
+  taskIndex?: number;
   title: string;
   summary: string;
   clusterId: string;
@@ -23,6 +24,8 @@ interface SimNode {
   tier: "urgent" | "active" | "dormant";
   dueDate?: string | null;
   done?: boolean;
+  tags?: string[];
+  project?: string | null;
   pos: Vec3;
   vel: Vec3;
   radius: number;
@@ -47,16 +50,20 @@ interface SimEdge {
   reason: string;
 }
 
+// Ruhige, gedeckte Editorial-Palette (kein Neon)
 const CLUSTER_PALETTE = [
-  "#60a5fa", // klarblau
-  "#34d399", // smaragd
-  "#c084fc", // violett
-  "#fbbf24", // bernstein
-  "#f472b6", // rose
-  "#38bdf8", // himmelblau
-  "#a3e635", // limette
-  "#fb923c", // koralle
+  "#7ea6c4", // Schieferblau
+  "#7eb09b", // Salbeigrün
+  "#b8a682", // Warmes Sand
+  "#a396bf", // Gedecktes Lavendel
+  "#c28d7e", // Sanftes Terrakotta
+  "#82a9b5", // Nebelblau
+  "#99a98f", // Olivgrau
+  "#b5939c", // Altrosa
 ];
+
+const TASK_URGENT_COLOR = "#c77d6b"; // ruhiges Terrakotta
+const TASK_OPEN_COLOR = "#c4ad7e"; // ruhiges Sand
 
 function hashSeed(str: string): number {
   let h = 2166136261;
@@ -82,27 +89,39 @@ function rotatePoint(p: Vec3, yaw: number, pitch: number): Vec3 {
 }
 
 export class Brain2GraphView extends ItemView {
+  private activeTab: "graph" | "tasks" = "graph";
+  private graphStageEl: HTMLElement | null = null;
+  private tasksViewEl: HTMLElement | null = null;
   private canvasEl: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private inspectorEl: HTMLElement | null = null;
   private statusLabelEl: HTMLElement | null = null;
+
   private filterOnlyFocus = false;
+  private showTasksInGraph = true;
+
+  // Task list filter state
+  private taskStatusFilter: "open" | "done" | "all" = "open";
+  private taskProjectFilter = "all";
+  private taskTagFilter = "all";
 
   private simNodes: SimNode[] = [];
   private simClusters: SimCluster[] = [];
   private simEdges: SimEdge[] = [];
   private projectedNodes: Array<{ node: SimNode; sx: number; sy: number; sr: number; depth: number }> = [];
 
-  // 3D Camera state
-  private yaw = 0.35;
-  private pitch = 0.22;
-  private distance = 680;
+  // 3D Camera state (orbit + middle-mouse pan + zoom)
+  private yaw = 0.32;
+  private pitch = 0.2;
+  private distance = 760;
+  private panX = 0;
+  private panY = 0;
   private autoRotate = true;
   private selectedId: string | null = null;
   private hoveredId: string | null = null;
 
   // Pointer/Touch state
-  private isDragging = false;
+  private dragMode: "none" | "orbit" | "pan" = "none";
   private dragMoved = false;
   private lastX = 0;
   private lastY = 0;
@@ -121,7 +140,7 @@ export class Brain2GraphView extends ItemView {
   }
 
   getDisplayText(): string {
-    return "Brain2 · 3D Graph";
+    return "Brain2";
   }
 
   getIcon(): string {
@@ -133,29 +152,66 @@ export class Brain2GraphView extends ItemView {
     container.empty();
     container.addClass("brain2-graph-root");
 
-    // Minimal floating top bar
+    // Minimal top bar
     const toolbar = container.createDiv({ cls: "brain2-toolbar" });
     const leftGroup = toolbar.createDiv({ cls: "brain2-toolbar-group" });
-    this.statusLabelEl = leftGroup.createSpan({ cls: "brain2-pill-status", text: "3D Graph" });
 
-    const filterBtn = leftGroup.createEl("button", {
+    const tabGraphBtn = leftGroup.createEl("button", {
+      cls: "brain2-btn is-active",
+      text: "3D Graph",
+    });
+    const tabTasksBtn = leftGroup.createEl("button", {
       cls: "brain2-btn",
-      text: "Alle",
+      text: "Aufgaben",
+    });
+
+    const switchTab = (tab: "graph" | "tasks") => {
+      this.activeTab = tab;
+      tabGraphBtn.toggleClass("is-active", tab === "graph");
+      tabTasksBtn.toggleClass("is-active", tab === "tasks");
+      this.graphStageEl?.toggleClass("is-hidden", tab !== "graph");
+      this.tasksViewEl?.toggleClass("is-hidden", tab !== "tasks");
+      if (tab === "tasks") {
+        this.renderTasksView();
+      } else {
+        this.resizeCanvas();
+      }
+    };
+
+    tabGraphBtn.addEventListener("click", () => switchTab("graph"));
+    tabTasksBtn.addEventListener("click", () => switchTab("tasks"));
+
+    this.statusLabelEl = leftGroup.createSpan({ cls: "brain2-pill-status", text: "Brain2" });
+
+    const rightGroup = toolbar.createDiv({ cls: "brain2-toolbar-group" });
+
+    const tasksToggleBtn = rightGroup.createEl("button", {
+      cls: "brain2-btn is-active",
+      text: "Aufgaben im Graph",
+    });
+    tasksToggleBtn.addEventListener("click", () => {
+      this.showTasksInGraph = !this.showTasksInGraph;
+      tasksToggleBtn.toggleClass("is-active", this.showTasksInGraph);
+      this.rebuildSimulation();
+    });
+
+    const filterBtn = rightGroup.createEl("button", {
+      cls: "brain2-btn",
+      text: "Nur Fokus",
     });
     filterBtn.addEventListener("click", () => {
       this.filterOnlyFocus = !this.filterOnlyFocus;
-      filterBtn.setText(this.filterOnlyFocus ? "Nur Fokus & Aufgaben" : "Alle");
       filterBtn.toggleClass("is-active", this.filterOnlyFocus);
       this.rebuildSimulation();
     });
 
-    const rightGroup = toolbar.createDiv({ cls: "brain2-toolbar-group" });
-
     const resetBtn = rightGroup.createEl("button", { cls: "brain2-btn", text: "Zentrieren" });
     resetBtn.addEventListener("click", () => {
-      this.yaw = 0.35;
-      this.pitch = 0.22;
-      this.distance = 680;
+      this.yaw = 0.32;
+      this.pitch = 0.2;
+      this.distance = 760;
+      this.panX = 0;
+      this.panY = 0;
       this.autoRotate = true;
     });
 
@@ -167,8 +223,8 @@ export class Brain2GraphView extends ItemView {
     });
 
     const rebuildBtn = rightGroup.createEl("button", {
-      cls: "brain2-btn brain2-btn-primary",
-      text: "Alles neu aufbauen",
+      cls: "brain2-btn",
+      text: "Neu aufbauen",
     });
     rebuildBtn.addEventListener("click", async () => {
       rebuildBtn.disabled = true;
@@ -176,18 +232,26 @@ export class Brain2GraphView extends ItemView {
       rebuildBtn.disabled = false;
     });
 
-    // Canvas stage
-    const stage = container.createDiv({ cls: "brain2-stage" });
-    this.canvasEl = stage.createEl("canvas", { cls: "brain2-canvas" });
+    // 1. 3D Canvas Stage
+    this.graphStageEl = container.createDiv({ cls: "brain2-stage" });
+    this.canvasEl = this.graphStageEl.createEl("canvas", { cls: "brain2-canvas" });
     this.ctx = this.canvasEl.getContext("2d");
 
-    // Minimal Inspector overlay (bottom-left / side)
-    this.inspectorEl = stage.createDiv({ cls: "brain2-inspector is-hidden" });
+    // Subtle control hint bottom-left
+    this.graphStageEl.createDiv({
+      cls: "brain2-hint",
+      text: "Links: Drehen · Mitte: Schieben (Pan) · Rad: Zoom",
+    });
+
+    this.inspectorEl = this.graphStageEl.createDiv({ cls: "brain2-inspector is-hidden" });
+
+    // 2. Interactive Tasks List View
+    this.tasksViewEl = container.createDiv({ cls: "brain2-tasks-view is-hidden" });
 
     this.bindInteractions(this.canvasEl);
 
     this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
-    this.resizeObserver.observe(stage);
+    this.resizeObserver.observe(this.graphStageEl);
     this.resizeCanvas();
 
     this.rebuildSimulation();
@@ -205,13 +269,15 @@ export class Brain2GraphView extends ItemView {
 
   refreshData(): void {
     this.rebuildSimulation();
+    if (this.activeTab === "tasks") {
+      this.renderTasksView();
+    }
   }
 
   private resizeCanvas(): void {
-    if (!this.canvasEl) return;
-    const parent = this.canvasEl.parentElement;
-    if (!parent) return;
-    const rect = parent.getBoundingClientRect();
+    if (!this.canvasEl || !this.graphStageEl) return;
+    const rect = this.graphStageEl.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.canvasEl.width = Math.max(1, Math.floor(rect.width * dpr));
     this.canvasEl.height = Math.max(1, Math.floor(rect.height * dpr));
@@ -237,8 +303,7 @@ export class Brain2GraphView extends ItemView {
     const clusterAnchorById = new Map<string, Vec3>();
     const noteToClusterId = new Map<string, string>();
 
-    // Arrange cluster anchors in a golden-spiral 3D constellation.
-    // Urgent/active clusters sit closer to the front (+Z), dormant clusters further back (-Z).
+    // Spacious golden-spiral 3D constellation
     const totalC = Math.max(1, sortedClusters.length);
     sortedClusters.forEach((c, idx) => {
       const color = CLUSTER_PALETTE[idx % CLUSTER_PALETTE.length];
@@ -246,14 +311,13 @@ export class Brain2GraphView extends ItemView {
 
       const phi = Math.acos(1 - (2 * (idx + 0.5)) / totalC);
       const theta = Math.PI * (1 + Math.sqrt(5)) * idx;
-      const spread = totalC <= 3 ? 170 : 240;
+      const spread = totalC <= 4 ? 220 : 320;
 
-      // Prominence pulls cluster forward along Z
-      const depthBias = c.tier === "urgent" ? 110 : c.tier === "active" ? 25 : -130;
+      const depthBias = c.tier === "urgent" ? 95 : c.tier === "active" ? 20 : -140;
       const anchor: Vec3 = {
         x: Math.sin(phi) * Math.cos(theta) * spread,
-        y: Math.sin(phi) * Math.sin(theta) * (spread * 0.72),
-        z: Math.cos(phi) * (spread * 0.55) + depthBias,
+        y: Math.sin(phi) * Math.sin(theta) * (spread * 0.68),
+        z: Math.cos(phi) * (spread * 0.5) + depthBias,
       };
       clusterAnchorById.set(c.id, anchor);
 
@@ -274,11 +338,16 @@ export class Brain2GraphView extends ItemView {
     });
 
     const visibleNotePaths = new Set<string>();
+    let totalOpenTasks = 0;
 
     for (const note of notesByPath.values()) {
       const prom = computeNoteProminence(note, nowMs);
-      const openTasks = note.tasks.filter((t) => !t.done);
-      if (this.filterOnlyFocus && prom.tier === "dormant" && openTasks.length === 0) {
+      const openTaskEntries = note.tasks
+        .map((task, idx) => ({ task, idx }))
+        .filter((e) => !e.task.done);
+      totalOpenTasks += openTaskEntries.length;
+
+      if (this.filterOnlyFocus && prom.tier === "dormant" && openTaskEntries.length === 0) {
         continue;
       }
 
@@ -289,9 +358,10 @@ export class Brain2GraphView extends ItemView {
       const s1 = hashSeed(note.path + "x") - 0.5;
       const s2 = hashSeed(note.path + "y") - 0.5;
       const s3 = hashSeed(note.path + "z") - 0.5;
-      const jitter = 75;
+      const jitter = 85;
 
-      const radius = prom.tier === "urgent" ? 11 : prom.tier === "active" ? 8 : 5.5;
+      // Subtle, refined node radii
+      const radius = prom.tier === "urgent" ? 6.8 : prom.tier === "active" ? 5.2 : 3.8;
       visibleNotePaths.add(note.path);
 
       this.simNodes.push({
@@ -307,46 +377,49 @@ export class Brain2GraphView extends ItemView {
         pos: {
           x: anchor.x + s1 * jitter,
           y: anchor.y + s2 * jitter,
-          z: anchor.z + s3 * jitter + (prom.tier === "urgent" ? 35 : 0),
+          z: anchor.z + s3 * jitter + (prom.tier === "urgent" ? 30 : 0),
         },
         vel: { x: 0, y: 0, z: 0 },
         radius,
       });
 
-      // Open tasks appear as distinct luminous diamond nodes inside their cluster,
-      // pulled closer to the viewer as their deadline nears.
-      openTasks.forEach((task, ti) => {
-        const taskId = `task:${note.path}#${ti}`;
-        const taskUrgent = prom.nearestDueDays !== null && prom.nearestDueDays <= 3;
-        this.simNodes.push({
-          id: taskId,
-          kind: "task",
-          path: note.path,
-          title: task.text,
-          summary: `Aufgabe aus ${note.title}${task.dueDate ? ` · Termin: ${task.dueDate}` : ""}`,
-          clusterId: cid,
-          clusterColor: taskUrgent ? "#f87171" : "#fbbf24",
-          prominence: taskUrgent ? 1 : 0.82,
-          tier: taskUrgent ? "urgent" : "active",
-          dueDate: task.dueDate,
-          done: task.done,
-          pos: {
-            x: anchor.x + (hashSeed(taskId + "x") - 0.5) * 60,
-            y: anchor.y + (hashSeed(taskId + "y") - 0.5) * 60,
-            z: anchor.z + (taskUrgent ? 80 : 45),
-          },
-          vel: { x: 0, y: 0, z: 0 },
-          radius: taskUrgent ? 8.5 : 6.5,
-        });
+      if (this.showTasksInGraph) {
+        for (const { task, idx } of openTaskEntries) {
+          const taskId = `task:${note.path}#${idx}`;
+          const taskUrgent = prom.nearestDueDays !== null && prom.nearestDueDays <= 3;
+          this.simNodes.push({
+            id: taskId,
+            kind: "task",
+            path: note.path,
+            taskIndex: idx,
+            title: task.text,
+            summary: `Aus ${note.title}`,
+            clusterId: cid,
+            clusterColor: taskUrgent ? TASK_URGENT_COLOR : TASK_OPEN_COLOR,
+            prominence: taskUrgent ? 0.95 : 0.72,
+            tier: taskUrgent ? "urgent" : "active",
+            dueDate: task.dueDate,
+            done: task.done,
+            tags: task.tags ?? [],
+            project: task.project ?? null,
+            pos: {
+              x: anchor.x + (hashSeed(taskId + "x") - 0.5) * 65,
+              y: anchor.y + (hashSeed(taskId + "y") - 0.5) * 65,
+              z: anchor.z + (taskUrgent ? 65 : 35),
+            },
+            vel: { x: 0, y: 0, z: 0 },
+            radius: taskUrgent ? 5.2 : 4.0,
+          });
 
-        this.simEdges.push({
-          fromId: `note:${note.path}`,
-          toId: taskId,
-          type: "task",
-          weight: 0.9,
-          reason: "Aufgabe",
-        });
-      });
+          this.simEdges.push({
+            fromId: `note:${note.path}`,
+            toId: taskId,
+            type: "task",
+            weight: 0.85,
+            reason: "Aufgabe",
+          });
+        }
+      }
     }
 
     for (const e of edges) {
@@ -360,10 +433,10 @@ export class Brain2GraphView extends ItemView {
       });
     }
 
-    this.simTicks = 110;
+    this.simTicks = 120;
     if (this.statusLabelEl) {
       this.statusLabelEl.setText(
-        `${visibleNotePaths.size} Notizen · ${this.simClusters.length} Cluster`
+        `${visibleNotePaths.size} Notizen · ${totalOpenTasks} Aufgaben · ${this.simClusters.length} Cluster`
       );
     }
     this.renderInspector();
@@ -376,17 +449,15 @@ export class Brain2GraphView extends ItemView {
     const anchorByCluster = new Map(this.simClusters.map((c) => [c.id, c.anchor]));
     const nodeById = new Map(this.simNodes.map((n) => [n.id, n]));
 
-    // 1. Pull softly toward cluster anchor + Z-depth by prominence
     for (const n of this.simNodes) {
       const anchor = anchorByCluster.get(n.clusterId) ?? { x: 0, y: 0, z: 0 };
-      const pull = n.kind === "task" ? 0.03 : 0.022;
-      const targetZ = anchor.z + (n.kind === "task" ? 55 : (n.prominence - 0.4) * 70);
+      const pull = n.kind === "task" ? 0.026 : 0.02;
+      const targetZ = anchor.z + (n.kind === "task" ? 45 : (n.prominence - 0.4) * 55);
       n.vel.x += (anchor.x - n.pos.x) * pull;
       n.vel.y += (anchor.y - n.pos.y) * pull;
       n.vel.z += (targetZ - n.pos.z) * pull;
     }
 
-    // 2. Pairwise repulsion so nodes never pile on top of each other
     const count = this.simNodes.length;
     for (let i = 0; i < count; i++) {
       const a = this.simNodes[i];
@@ -395,9 +466,9 @@ export class Brain2GraphView extends ItemView {
         const dx = a.pos.x - b.pos.x;
         const dy = a.pos.y - b.pos.y;
         const dz = a.pos.z - b.pos.z;
-        const distSq = dx * dx + dy * dy + dz * dz + 16;
+        const distSq = dx * dx + dy * dy + dz * dz + 24;
         const sameCluster = a.clusterId === b.clusterId;
-        const repulse = sameCluster ? 900 : 1800;
+        const repulse = sameCluster ? 1100 : 2400;
         const force = repulse / distSq;
         const invDist = 1 / Math.sqrt(distSq);
         const fx = dx * invDist * force;
@@ -412,7 +483,6 @@ export class Brain2GraphView extends ItemView {
       }
     }
 
-    // 3. Spring attraction along edges
     for (const e of this.simEdges) {
       const a = nodeById.get(e.fromId);
       const b = nodeById.get(e.toId);
@@ -421,8 +491,8 @@ export class Brain2GraphView extends ItemView {
       const dy = b.pos.y - a.pos.y;
       const dz = b.pos.z - a.pos.z;
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-      const desired = e.type === "task" ? 42 : e.type === "manual" ? 75 : 105;
-      const k = (dist - desired) * (e.type === "manual" ? 0.012 : 0.006);
+      const desired = e.type === "task" ? 36 : e.type === "manual" ? 80 : 120;
+      const k = (dist - desired) * (e.type === "manual" ? 0.01 : 0.005);
       const fx = (dx / dist) * k;
       const fy = (dy / dist) * k;
       const fz = (dz / dist) * k;
@@ -434,7 +504,6 @@ export class Brain2GraphView extends ItemView {
       b.vel.z -= fz;
     }
 
-    // 4. Integrate with damping
     for (const n of this.simNodes) {
       n.vel.x *= 0.82;
       n.vel.y *= 0.82;
@@ -447,11 +516,13 @@ export class Brain2GraphView extends ItemView {
 
   private startLoop(): void {
     const tick = () => {
-      if (this.autoRotate && !this.isDragging) {
-        this.yaw += 0.0018;
+      if (this.activeTab === "graph") {
+        if (this.autoRotate && this.dragMode === "none") {
+          this.yaw += 0.0012;
+        }
+        this.stepPhysics();
+        this.draw();
       }
-      this.stepPhysics();
-      this.draw();
       this.animFrame = requestAnimationFrame(tick);
     };
     this.animFrame = requestAnimationFrame(tick);
@@ -465,9 +536,9 @@ export class Brain2GraphView extends ItemView {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = canvas.width / dpr;
     const height = canvas.height / dpr;
-    const cx = width / 2;
-    const cy = height / 2;
-    const fov = 560;
+    const cx = width / 2 + this.panX;
+    const cy = height / 2 + this.panY;
+    const fov = 580;
 
     const styles = getComputedStyle(document.body);
     const textColor = styles.getPropertyValue("--text-normal").trim() || "#e5e7eb";
@@ -480,9 +551,9 @@ export class Brain2GraphView extends ItemView {
       ctx.font = "14px sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(
-        "Noch keine Einträge im Graph — klicke oben auf „Alles neu aufbauen“.",
-        cx,
-        cy
+        "Noch keine Einträge — klicke oben rechts auf „Neu aufbauen“.",
+        width / 2,
+        height / 2
       );
       return;
     }
@@ -499,7 +570,6 @@ export class Brain2GraphView extends ItemView {
       };
     };
 
-    // Project all nodes
     const projById = new Map<
       string,
       { node: SimNode; sx: number; sy: number; sr: number; scale: number; depth: number }
@@ -519,7 +589,7 @@ export class Brain2GraphView extends ItemView {
         node,
         sx: p.sx,
         sy: p.sy,
-        sr: Math.max(3, node.radius * p.scale),
+        sr: Math.max(2.5, node.radius * p.scale),
         scale: p.scale,
         depth: p.depth,
       };
@@ -527,33 +597,31 @@ export class Brain2GraphView extends ItemView {
       projectedList.push(item);
     }
 
-    // 1. Subtle Cluster Halos (spatial nebulae)
+    // 1. Very subtle, calm Cluster Halos
     for (const cluster of this.simClusters) {
       const members = projectedList.filter((p) => p.node.clusterId === cluster.id);
       if (members.length === 0) continue;
 
       let avgX = 0;
       let avgY = 0;
-      let avgDepth = 0;
       for (const m of members) {
         avgX += m.sx;
         avgY += m.sy;
-        avgDepth += m.depth;
       }
       avgX /= members.length;
       avgY /= members.length;
-      avgDepth /= members.length;
 
-      let maxR = 45;
+      let maxR = 40;
       for (const m of members) {
-        const d = Math.hypot(m.sx - avgX, m.sy - avgY) + m.sr + 22;
+        const d = Math.hypot(m.sx - avgX, m.sy - avgY) + m.sr + 18;
         if (d > maxR) maxR = d;
       }
-      maxR = Math.min(maxR, 190);
+      maxR = Math.min(maxR, 175);
 
-      const haloAlpha = cluster.tier === "dormant" ? 0.05 : 0.11;
+      const haloAlpha = cluster.tier === "dormant" ? 0.03 : 0.065;
+      const hexA = Math.round(haloAlpha * 255).toString(16).padStart(2, "0");
       const grad = ctx.createRadialGradient(avgX, avgY, 4, avgX, avgY, maxR);
-      grad.addColorStop(0, `${cluster.color}${Math.round(haloAlpha * 255).toString(16).padStart(2, "0")}`);
+      grad.addColorStop(0, `${cluster.color}${hexA}`);
       grad.addColorStop(1, `${cluster.color}00`);
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -561,7 +629,14 @@ export class Brain2GraphView extends ItemView {
       ctx.fill();
     }
 
-    // 2. Edges
+    const depthAlpha = (depth: number): number => {
+      const near = this.distance - 260;
+      const far = this.distance + 320;
+      const t = Math.max(0, Math.min(1, (depth - near) / Math.max(1, far - near)));
+      return 1 - t * 0.82; // 1.0 vorn → 0.18 weit hinten
+    };
+
+    // 2. Fine, calm edges with atmospheric depth fade
     const activeFocusId = this.hoveredId ?? this.selectedId;
     for (const e of this.simEdges) {
       const a = projById.get(e.fromId);
@@ -570,6 +645,7 @@ export class Brain2GraphView extends ItemView {
 
       const isHighlighted =
         activeFocusId !== null && (e.fromId === activeFocusId || e.toId === activeFocusId);
+      const avgFade = depthAlpha((a.depth + b.depth) / 2);
 
       ctx.save();
       ctx.beginPath();
@@ -578,45 +654,46 @@ export class Brain2GraphView extends ItemView {
 
       if (e.type === "manual") {
         ctx.strokeStyle = isHighlighted ? a.node.clusterColor : textColor;
-        ctx.globalAlpha = isHighlighted ? 0.9 : 0.36;
-        ctx.lineWidth = isHighlighted ? 2 : 1.4;
+        ctx.globalAlpha = isHighlighted ? 0.85 : 0.28 * avgFade;
+        ctx.lineWidth = isHighlighted ? 1.6 : 1.0;
       } else if (e.type === "task") {
         ctx.strokeStyle = b.node.clusterColor;
-        ctx.globalAlpha = isHighlighted ? 0.85 : 0.35;
-        ctx.lineWidth = 1.2;
+        ctx.globalAlpha = isHighlighted ? 0.7 : 0.25 * avgFade;
+        ctx.lineWidth = 0.8;
       } else {
-        ctx.setLineDash([4, 4]);
+        ctx.setLineDash([3, 4]);
         ctx.strokeStyle = isHighlighted ? a.node.clusterColor : mutedColor;
-        ctx.globalAlpha = isHighlighted ? 0.75 : 0.16;
-        ctx.lineWidth = isHighlighted ? 1.4 : 0.9;
+        ctx.globalAlpha = isHighlighted ? 0.6 : 0.14 * avgFade;
+        ctx.lineWidth = isHighlighted ? 1.2 : 0.7;
       }
       ctx.stroke();
       ctx.restore();
     }
 
-    // 3. Nodes (painter's algorithm: back-to-front)
+    // 3. Nodes (back-to-front, clean & quiet with true 3D depth fade)
     projectedList.sort((a, b) => b.depth - a.depth);
     this.projectedNodes = projectedList;
 
     for (const item of projectedList) {
       const { node, sx, sy, sr, depth } = item;
-      const depthFade = Math.max(0.28, Math.min(1, 950 / Math.max(300, depth)));
-      const alpha = node.tier === "dormant" ? depthFade * 0.55 : depthFade;
-      const isSelected = node.id === this.selectedId || node.id === this.hoveredId;
+      const dFade = depthAlpha(depth);
+      const isFocused = node.id === this.selectedId || node.id === this.hoveredId;
+      const dimOthers = activeFocusId !== null && !isFocused;
+      const alpha = isFocused
+        ? 1
+        : (node.tier === "dormant" ? dFade * 0.55 : dFade) * (dimOthers ? 0.6 : 1);
 
       ctx.save();
-      ctx.globalAlpha = isSelected ? 1 : alpha;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = node.clusterColor;
 
-      // Soft glow for urgent or selected nodes
-      if (node.tier === "urgent" || isSelected) {
+      if (isFocused) {
         ctx.shadowColor = node.clusterColor;
-        ctx.shadowBlur = isSelected ? 16 : 11;
+        ctx.shadowBlur = 10;
       }
 
-      ctx.fillStyle = node.clusterColor;
       ctx.beginPath();
       if (node.kind === "task") {
-        // Diamond shape for tasks
         ctx.moveTo(sx, sy - sr);
         ctx.lineTo(sx + sr, sy);
         ctx.lineTo(sx, sy + sr);
@@ -627,49 +704,111 @@ export class Brain2GraphView extends ItemView {
       }
       ctx.fill();
 
-      if (isSelected) {
+      if (isFocused) {
         ctx.shadowBlur = 0;
         ctx.strokeStyle = textColor;
-        ctx.lineWidth = 1.8;
+        ctx.lineWidth = 1.4;
         ctx.stroke();
       }
-
-      // Show crisp label for selected, hovered, urgent, or foreground nodes
-      if (isSelected || node.tier === "urgent" || sr >= 7.5) {
-        ctx.shadowBlur = 0;
-        ctx.font = isSelected ? "600 12px sans-serif" : "12px sans-serif";
-        ctx.fillStyle = isSelected ? textColor : mutedColor;
-        ctx.textAlign = "center";
-        const shortTitle =
-          node.title.length > 26 ? `${node.title.slice(0, 25)}…` : node.title;
-        ctx.fillText(shortTitle, sx, sy + sr + 14);
-      }
-
       ctx.restore();
     }
 
-    // 4. Floating Cluster Titles (drawn on top, clean & readable)
-    for (const cluster of this.simClusters) {
-      const members = projectedList.filter(
-        (p) => p.node.clusterId === cluster.id && p.node.kind === "note"
-      );
-      if (members.length === 0) continue;
-
-      let avgX = 0;
-      let minY = Infinity;
-      for (const m of members) {
-        avgX += m.sx;
-        if (m.sy - m.sr < minY) minY = m.sy - m.sr;
+    // 4. Collision-free labels:
+    //    - Always show Cluster titles (spaced cleanly, never overlapping)
+    //    - Show individual node labels ONLY for hovered/selected node (or when zoomed in close)
+    const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    const canPlace = (x: number, y: number, w: number, h: number): boolean => {
+      const x1 = x - w / 2 - 4;
+      const y1 = y - h - 2;
+      const x2 = x + w / 2 + 4;
+      const y2 = y + 4;
+      for (const b of placedBoxes) {
+        if (x1 < b.x2 && x2 > b.x1 && y1 < b.y2 && y2 > b.y1) return false;
       }
-      avgX /= members.length;
+      placedBoxes.push({ x1, y1, x2, y2 });
+      return true;
+    };
 
+    // Priority 1: Hovered or selected node label
+    if (activeFocusId) {
+      const focused = projById.get(activeFocusId);
+      if (focused) {
+        ctx.save();
+        ctx.font = "600 12px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillStyle = textColor;
+        const txt =
+          focused.node.title.length > 34
+            ? `${focused.node.title.slice(0, 33)}…`
+            : focused.node.title;
+        const w = ctx.measureText(txt).width;
+        const lx = focused.sx;
+        const ly = focused.sy - focused.sr - 8;
+        placedBoxes.push({ x1: lx - w / 2 - 4, y1: ly - 14, x2: lx + w / 2 + 4, y2: ly + 4 });
+        ctx.fillText(txt, lx, ly);
+        ctx.restore();
+      }
+    }
+
+    // Priority 2: Cluster names (clean, calm, collision-checked)
+    const clusterCenters = this.simClusters
+      .map((cluster) => {
+        const members = projectedList.filter(
+          (p) => p.node.clusterId === cluster.id && p.node.kind === "note"
+        );
+        if (members.length === 0) return null;
+        let avgX = 0;
+        let minY = Infinity;
+        let avgDepth = 0;
+        for (const m of members) {
+          avgX += m.sx;
+          avgDepth += m.depth;
+          if (m.sy - m.sr < minY) minY = m.sy - m.sr;
+        }
+        return {
+          cluster,
+          x: avgX / members.length,
+          y: minY - 12,
+          depth: avgDepth / members.length,
+        };
+      })
+      .filter((c): c is NonNullable<typeof c> => c !== null)
+      .sort((a, b) => a.depth - b.depth);
+
+    for (const cc of clusterCenters) {
       ctx.save();
-      ctx.font = "600 13px sans-serif";
+      ctx.font = "500 12px sans-serif";
       ctx.textAlign = "center";
-      ctx.globalAlpha = cluster.tier === "dormant" ? 0.55 : 0.92;
-      ctx.fillStyle = cluster.color;
-      ctx.fillText(cluster.name, avgX, minY - 12);
+      const w = ctx.measureText(cc.cluster.name).width;
+      if (canPlace(cc.x, cc.y, w, 15)) {
+        const cFade = depthAlpha(cc.depth);
+        ctx.globalAlpha = cc.cluster.tier === "dormant" ? cFade * 0.55 : cFade * 0.92;
+        ctx.fillStyle = cc.cluster.color;
+        ctx.fillText(cc.cluster.name, cc.x, cc.y);
+      }
       ctx.restore();
+    }
+
+    // Priority 3: Only when zoomed in closely (distance < 430), reveal foreground note titles cleanly
+    if (this.distance < 430) {
+      const frontNodes = [...projectedList].reverse();
+      for (const item of frontNodes) {
+        if (item.node.id === activeFocusId) continue;
+        if (item.node.kind === "task" && this.distance > 330) continue;
+        ctx.save();
+        ctx.font = "11px sans-serif";
+        ctx.textAlign = "center";
+        const short =
+          item.node.title.length > 24 ? `${item.node.title.slice(0, 23)}…` : item.node.title;
+        const w = ctx.measureText(short).width;
+        const ly = item.sy + item.sr + 13;
+        if (canPlace(item.sx, ly, w, 13)) {
+          ctx.globalAlpha = 0.72;
+          ctx.fillStyle = mutedColor;
+          ctx.fillText(short, item.sx, ly);
+        }
+        ctx.restore();
+      }
     }
   }
 
@@ -679,10 +818,9 @@ export class Brain2GraphView extends ItemView {
     const x = clientX - rect.left;
     const y = clientY - rect.top;
 
-    // Check front-to-back
     for (let i = this.projectedNodes.length - 1; i >= 0; i--) {
       const p = this.projectedNodes[i];
-      const hitR = Math.max(14, p.sr + 6);
+      const hitR = Math.max(12, p.sr + 6);
       if (Math.hypot(p.sx - x, p.sy - y) <= hitR) {
         return p.node;
       }
@@ -691,8 +829,25 @@ export class Brain2GraphView extends ItemView {
   }
 
   private bindInteractions(canvas: HTMLCanvasElement): void {
+    // Prevent browser auto-scroll on middle mouse click
+    canvas.addEventListener("auxclick", (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
+    canvas.addEventListener("mousedown", (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
+
     canvas.addEventListener("pointerdown", (e) => {
-      this.isDragging = true;
+      if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+        e.preventDefault();
+        this.dragMode = "pan";
+        canvas.style.cursor = "move";
+      } else if (e.button === 0) {
+        this.dragMode = "orbit";
+        canvas.style.cursor = "grabbing";
+      } else {
+        return;
+      }
       this.dragMoved = false;
       this.autoRotate = false;
       this.lastX = e.clientX;
@@ -701,12 +856,20 @@ export class Brain2GraphView extends ItemView {
     });
 
     canvas.addEventListener("pointermove", (e) => {
-      if (this.isDragging) {
+      if (this.dragMode === "pan") {
         const dx = e.clientX - this.lastX;
         const dy = e.clientY - this.lastY;
         if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this.dragMoved = true;
-        this.yaw += dx * 0.007;
-        this.pitch = Math.max(-1.35, Math.min(1.35, this.pitch + dy * 0.007));
+        this.panX += dx;
+        this.panY += dy;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+      } else if (this.dragMode === "orbit") {
+        const dx = e.clientX - this.lastX;
+        const dy = e.clientY - this.lastY;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this.dragMoved = true;
+        this.yaw += dx * 0.0065;
+        this.pitch = Math.max(-1.35, Math.min(1.35, this.pitch + dy * 0.0065));
         this.lastX = e.clientX;
         this.lastY = e.clientY;
       } else {
@@ -717,9 +880,10 @@ export class Brain2GraphView extends ItemView {
     });
 
     canvas.addEventListener("pointerup", (e) => {
-      const wasDrag = this.dragMoved;
-      this.isDragging = false;
-      if (!wasDrag) {
+      const wasOrbitClick = this.dragMode === "orbit" && !this.dragMoved;
+      this.dragMode = "none";
+      canvas.style.cursor = "grab";
+      if (wasOrbitClick) {
         const hit = this.hitTest(e.clientX, e.clientY);
         this.selectedId = hit ? hit.id : null;
         this.renderInspector();
@@ -730,7 +894,7 @@ export class Brain2GraphView extends ItemView {
       "wheel",
       (e) => {
         e.preventDefault();
-        this.distance = Math.max(260, Math.min(1300, this.distance + e.deltaY * 0.55));
+        this.distance = Math.max(220, Math.min(1500, this.distance + e.deltaY * 0.55));
       },
       { passive: false }
     );
@@ -759,7 +923,7 @@ export class Brain2GraphView extends ItemView {
           );
           if (this.lastPinchDist > 0) {
             const delta = this.lastPinchDist - dist;
-            this.distance = Math.max(260, Math.min(1300, this.distance + delta * 1.4));
+            this.distance = Math.max(220, Math.min(1500, this.distance + delta * 1.4));
           }
           this.lastPinchDist = dist;
         }
@@ -791,7 +955,7 @@ export class Brain2GraphView extends ItemView {
     const header = el.createDiv({ cls: "brain2-inspector-header" });
     header.createDiv({
       cls: "brain2-inspector-cluster",
-      text: cluster ? cluster.name : "Ohne Cluster",
+      text: node.project || (cluster ? cluster.name : "Ohne Cluster"),
     });
     const closeBtn = header.createEl("button", { cls: "brain2-close-btn", text: "×" });
     closeBtn.addEventListener("click", () => {
@@ -799,20 +963,59 @@ export class Brain2GraphView extends ItemView {
       this.renderInspector();
     });
 
-    el.createDiv({ cls: "brain2-inspector-title", text: node.title });
-    if (node.summary) {
-      el.createDiv({ cls: "brain2-inspector-summary", text: node.summary });
+    // If a Task diamond is selected, show direct live checkbox + tags + project + dueDate
+    if (node.kind === "task" && typeof node.taskIndex === "number") {
+      const taskRow = el.createEl("label", { cls: "brain2-task-check-row" });
+      const cb = taskRow.createEl("input", { type: "checkbox" });
+      cb.checked = Boolean(node.done);
+      cb.addEventListener("change", async () => {
+        await this.plugin.toggleTask(node.path, node.taskIndex!);
+        this.selectedId = null;
+      });
+      taskRow.createSpan({ cls: "brain2-inspector-title", text: node.title });
+
+      const meta = el.createDiv({ cls: "brain2-meta-pills" });
+      if (node.project || cluster) {
+        meta.createSpan({
+          cls: "brain2-meta-pill",
+          text: `Projekt: ${node.project || cluster?.name}`,
+        });
+      }
+      if (node.dueDate) {
+        meta.createSpan({ cls: "brain2-meta-pill", text: `📅 ${node.dueDate}` });
+      }
+      for (const tag of node.tags ?? []) {
+        meta.createSpan({ cls: "brain2-meta-pill", text: `#${tag}` });
+      }
+    } else {
+      el.createDiv({ cls: "brain2-inspector-title", text: node.title });
+      if (node.summary) {
+        el.createDiv({ cls: "brain2-inspector-summary", text: node.summary });
+      }
     }
 
+    // Tasks inside selected note (live checkable!)
     if (note && note.tasks.length > 0 && node.kind === "note") {
       const taskWrap = el.createDiv({ cls: "brain2-inspector-section" });
       taskWrap.createDiv({ cls: "brain2-inspector-label", text: "Aufgaben" });
-      for (const t of note.tasks.slice(0, 4)) {
-        taskWrap.createDiv({
-          cls: "brain2-inspector-item",
-          text: `${t.done ? "✓" : "○"} ${t.text}${t.dueDate ? ` (${t.dueDate})` : ""}`,
+      note.tasks.forEach((t, idx) => {
+        const row = taskWrap.createEl("label", { cls: "brain2-task-check-row" });
+        const cb = row.createEl("input", { type: "checkbox" });
+        cb.checked = t.done;
+        cb.addEventListener("change", async () => {
+          await this.plugin.toggleTask(note.path, idx);
         });
-      }
+        const span = row.createSpan({
+          cls: `brain2-inspector-item ${t.done ? "is-done" : ""}`,
+          text: `${t.text}${t.dueDate ? ` (${t.dueDate})` : ""}`,
+        });
+        if (t.tags?.length) {
+          span.createSpan({
+            cls: "brain2-inline-tags",
+            text: ` ${t.tags.map((g) => `#${g}`).join(" ")}`,
+          });
+        }
+      });
     }
 
     const relEdges = this.simEdges.filter(
@@ -821,7 +1024,7 @@ export class Brain2GraphView extends ItemView {
     if (relEdges.length > 0) {
       const relWrap = el.createDiv({ cls: "brain2-inspector-section" });
       relWrap.createDiv({ cls: "brain2-inspector-label", text: "Verbindungen" });
-      for (const e of relEdges.slice(0, 4)) {
+      for (const e of relEdges.slice(0, 5)) {
         const otherId = e.fromId === node.id ? e.toId : e.fromId;
         const other = this.simNodes.find((n) => n.id === otherId);
         if (!other) continue;
@@ -844,5 +1047,160 @@ export class Brain2GraphView extends ItemView {
     openBtn.addEventListener("click", async () => {
       await this.app.workspace.openLinkText(node.path, "", false);
     });
+  }
+
+  private renderTasksView(): void {
+    const root = this.tasksViewEl;
+    if (!root) return;
+    root.empty();
+
+    const clusterNameByPath = new Map<string, string>();
+    for (const c of this.plugin.data.clusters) {
+      for (const p of c.notePaths) clusterNameByPath.set(p, c.name);
+    }
+
+    const allTasks: Array<{
+      notePath: string;
+      noteTitle: string;
+      taskIndex: number;
+      text: string;
+      done: boolean;
+      dueDate: string | null;
+      tags: string[];
+      project: string;
+    }> = [];
+
+    const projectsSet = new Set<string>();
+    const tagsSet = new Set<string>();
+
+    for (const note of Object.values(this.plugin.data.notes)) {
+      const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
+      note.tasks.forEach((t, idx) => {
+        const project = t.project || clusterName;
+        const tags = t.tags ?? [];
+        projectsSet.add(project);
+        for (const tag of tags) tagsSet.add(tag);
+        allTasks.push({
+          notePath: note.path,
+          noteTitle: note.title,
+          taskIndex: idx,
+          text: t.text,
+          done: t.done,
+          dueDate: t.dueDate,
+          tags,
+          project,
+        });
+      });
+    }
+
+    // Filter Bar
+    const filterBar = root.createDiv({ cls: "brain2-tasks-filters" });
+
+    const statusGroup = filterBar.createDiv({ cls: "brain2-toolbar-group" });
+    (
+      [
+        ["open", "Offen"],
+        ["done", "Erledigt"],
+        ["all", "Alle"],
+      ] as const
+    ).forEach(([key, label]) => {
+      const b = statusGroup.createEl("button", {
+        cls: `brain2-btn ${this.taskStatusFilter === key ? "is-active" : ""}`,
+        text: label,
+      });
+      b.addEventListener("click", () => {
+        this.taskStatusFilter = key;
+        this.renderTasksView();
+      });
+    });
+
+    const selectGroup = filterBar.createDiv({ cls: "brain2-toolbar-group" });
+
+    const projSelect = selectGroup.createEl("select", { cls: "brain2-select" });
+    projSelect.createEl("option", { value: "all", text: "Alle Projekte" });
+    Array.from(projectsSet)
+      .sort((a, b) => a.localeCompare(b))
+      .forEach((p) => {
+        const opt = projSelect.createEl("option", { value: p, text: p });
+        if (this.taskProjectFilter === p) opt.selected = true;
+      });
+    projSelect.addEventListener("change", () => {
+      this.taskProjectFilter = projSelect.value;
+      this.renderTasksView();
+    });
+
+    const tagSelect = selectGroup.createEl("select", { cls: "brain2-select" });
+    tagSelect.createEl("option", { value: "all", text: "Alle #Tags" });
+    Array.from(tagsSet)
+      .sort((a, b) => a.localeCompare(b))
+      .forEach((g) => {
+        const opt = tagSelect.createEl("option", { value: g, text: `#${g}` });
+        if (this.taskTagFilter === g) opt.selected = true;
+      });
+    tagSelect.addEventListener("change", () => {
+      this.taskTagFilter = tagSelect.value;
+      this.renderTasksView();
+    });
+
+    // Apply filters & sort
+    const filtered = allTasks.filter((t) => {
+      if (this.taskStatusFilter === "open" && t.done) return false;
+      if (this.taskStatusFilter === "done" && !t.done) return false;
+      if (this.taskProjectFilter !== "all" && t.project !== this.taskProjectFilter) return false;
+      if (this.taskTagFilter !== "all" && !t.tags.includes(this.taskTagFilter)) return false;
+      return true;
+    });
+
+    filtered.sort((a, b) => {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+      if (a.dueDate) return -1;
+      if (b.dueDate) return 1;
+      return a.project.localeCompare(b.project);
+    });
+
+    const listWrap = root.createDiv({ cls: "brain2-tasks-list" });
+
+    if (filtered.length === 0) {
+      listWrap.createDiv({
+        cls: "brain2-tasks-empty",
+        text: "Keine Aufgaben für diesen Filter. Format in Notizen: - [ ] Aufgabe #thema projekt:Name 📅 2026-12-24",
+      });
+      return;
+    }
+
+    for (const t of filtered) {
+      const row = listWrap.createDiv({ cls: `brain2-task-card ${t.done ? "is-done" : ""}` });
+
+      const cb = row.createEl("input", { type: "checkbox", cls: "brain2-task-cb" });
+      cb.checked = t.done;
+      cb.addEventListener("change", async () => {
+        await this.plugin.toggleTask(t.notePath, t.taskIndex);
+      });
+
+      const body = row.createDiv({ cls: "brain2-task-body" });
+      body.createDiv({ cls: "brain2-task-text", text: t.text });
+
+      const meta = body.createDiv({ cls: "brain2-meta-pills" });
+      meta.createSpan({ cls: "brain2-meta-pill brain2-proj-pill", text: t.project });
+      for (const g of t.tags) {
+        const tagPill = meta.createSpan({ cls: "brain2-meta-pill brain2-tag-pill", text: `#${g}` });
+        tagPill.addEventListener("click", () => {
+          this.taskTagFilter = g;
+          this.renderTasksView();
+        });
+      }
+      if (t.dueDate) {
+        meta.createSpan({ cls: "brain2-meta-pill brain2-due-pill", text: `📅 ${t.dueDate}` });
+      }
+
+      const noteBtn = row.createEl("button", {
+        cls: "brain2-note-link-btn",
+        text: t.noteTitle,
+      });
+      noteBtn.addEventListener("click", async () => {
+        await this.app.workspace.openLinkText(t.notePath, "", false);
+      });
+    }
   }
 }

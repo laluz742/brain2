@@ -45,6 +45,8 @@ export function buildFokusMarkdown(
   const openTasks: Array<{
     text: string;
     dueDate: string | null;
+    tags: string[];
+    project: string | null;
     notePath: string;
     noteTitle: string;
     clusterName: string;
@@ -56,6 +58,8 @@ export function buildFokusMarkdown(
       openTasks.push({
         text: t.text,
         dueDate: t.dueDate,
+        tags: t.tags ?? [],
+        project: t.project ?? null,
         notePath: note.path,
         noteTitle: note.title,
         clusterName: clusterNameByPath.get(note.path) ?? "Ohne Cluster",
@@ -74,9 +78,11 @@ export function buildFokusMarkdown(
     lines.push("_Keine offenen Aufgaben erkannt._", "");
   } else {
     for (const t of openTasks) {
-      const due = t.dueDate ? ` **(${t.dueDate})**` : "";
+      const due = t.dueDate ? ` · 📅 ${t.dueDate}` : "";
+      const proj = t.project || t.clusterName;
+      const tagStr = t.tags.length ? ` ${t.tags.map((g) => `#${g}`).join(" ")}` : "";
       lines.push(
-        `- [ ] ${t.text}${due} — _${t.clusterName}_ · [[${t.notePath}|${t.noteTitle}]]`
+        `- [ ] ${t.text}${tagStr}${due} — _${proj}_ · [[${t.notePath}|${t.noteTitle}]]`
       );
     }
     lines.push("");
@@ -97,6 +103,92 @@ export function buildFokusMarkdown(
   }
 
   lines.push("");
+  return lines.join("\n");
+}
+
+/**
+ * Generates _brain/Aufgaben.md:
+ * Complete structured task list grouped by project, showing #tags, due dates, and source note links.
+ */
+export function buildAufgabenMarkdown(
+  clusters: ClusterInfo[],
+  notesByPath: Map<string, IndexedNote>,
+  brainFolder: string,
+  nowMs: number
+): string {
+  const clusterNameByPath = new Map<string, string>();
+  for (const c of clusters) {
+    for (const p of c.notePaths) clusterNameByPath.set(p, c.name);
+  }
+
+  const byProject = new Map<
+    string,
+    Array<{
+      text: string;
+      done: boolean;
+      dueDate: string | null;
+      tags: string[];
+      notePath: string;
+      noteTitle: string;
+    }>
+  >();
+
+  for (const note of notesByPath.values()) {
+    const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
+    for (const t of note.tasks) {
+      const proj = t.project || clusterName;
+      const list = byProject.get(proj) ?? [];
+      list.push({
+        text: t.text,
+        done: t.done,
+        dueDate: t.dueDate,
+        tags: t.tags ?? [],
+        notePath: note.path,
+        noteTitle: note.title,
+      });
+      byProject.set(proj, list);
+    }
+  }
+
+  const lines: string[] = [
+    "---",
+    "brain_generated: true",
+    `updated: ${formatIsoDate(nowMs)}`,
+    "---",
+    "",
+    "# Aufgaben",
+    "",
+    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)} · [[${brainFolder}/Fokus|Fokus]]`,
+    "",
+  ];
+
+  if (byProject.size === 0) {
+    lines.push("_Keine Aufgaben gefunden. Schreibe `- [ ] Aufgabe #thema` in eine beliebige Notiz._", "");
+    return lines.join("\n");
+  }
+
+  const projectNames = Array.from(byProject.keys()).sort((a, b) => a.localeCompare(b));
+  for (const proj of projectNames) {
+    const tasks = byProject.get(proj)!;
+    tasks.sort((a, b) => {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+      if (a.dueDate) return -1;
+      if (b.dueDate) return 1;
+      return a.text.localeCompare(b.text);
+    });
+
+    const openCount = tasks.filter((t) => !t.done).length;
+    lines.push(`## ${proj} (${openCount} offen)`, "");
+    for (const t of tasks) {
+      const box = t.done ? "x" : " ";
+      const tagStr = t.tags.length ? ` ${t.tags.map((g) => `#${g}`).join(" ")}` : "";
+      const dueStr = t.dueDate ? ` · 📅 ${t.dueDate}` : "";
+      lines.push(`- [${box}] ${t.text}${tagStr}${dueStr} — [[${t.notePath}|${t.noteTitle}]]`);
+    }
+    lines.push("");
+  }
+
   return lines.join("\n");
 }
 

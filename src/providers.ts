@@ -1,3 +1,4 @@
+import { parseMarkdownTasks } from "./tasks";
 import {
   BrainSettings,
   ExtractionResult,
@@ -41,7 +42,7 @@ function buildExtractionPrompt(input: ExtractInput): string {
     '  "summary": "1-2 knappe Sätze auf Deutsch.",',
     '  "transcriptOrOcr": "Erkannter Text / Beschreibung / Transkript oder null bei reinem Text",',
     '  "entities": ["Begriff 1", "Person 1"],',
-    '  "tasks": [{ "text": "Aufgabe", "dueDate": "YYYY-MM-DD oder null", "done": false }]',
+    '  "tasks": [{ "text": "Aufgabe", "dueDate": "YYYY-MM-DD oder null", "done": false, "tags": ["thema"], "project": "Projektname oder null" }]',
     "}",
   ].join("\n");
 }
@@ -79,6 +80,15 @@ function normalizeExtraction(raw: Partial<ExtractionResult>, fallbackPath: strin
                 ? t.dueDate.trim()
                 : null,
             done: Boolean(t.done),
+            tags: Array.isArray(t.tags)
+              ? t.tags
+                  .filter((tag): tag is string => typeof tag === "string" && tag.trim().length > 0)
+                  .map((tag) => tag.replace(/^#/, "").trim())
+              : [],
+            project:
+              typeof t.project === "string" && t.project.trim()
+                ? t.project.trim()
+                : null,
           }))
       : [],
   };
@@ -346,20 +356,7 @@ export class LocalFallbackProvider implements AIProvider {
       .pop()
       ?.replace(/\.excalidraw\.md$|\.md$|\.[^.]+$/i, "") || "Notiz";
 
-    const tasks = lines
-      .map((line) => {
-        const m = line.match(/^\s*[-*]\s+\[([ xX])\]\s+(.+)$/);
-        if (!m) return null;
-        const done = m[1].toLowerCase() === "x";
-        const body = m[2].trim();
-        const dateMatch = body.match(/(\d{4}-\d{2}-\d{2})/);
-        return {
-          text: body.replace(/📅\s*\d{4}-\d{2}-\d{2}/, "").trim(),
-          dueDate: dateMatch ? dateMatch[1] : null,
-          done,
-        };
-      })
-      .filter((t): t is NonNullable<typeof t> => t !== null);
+    const tasks = parseMarkdownTasks(text, input.path);
 
     const plainLines = lines
       .filter((l) => l.trim() && !l.startsWith("#") && !l.startsWith("---") && !/^\s*[-*]\s+\[[ xX]\]/.test(l))

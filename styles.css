@@ -12,6 +12,10 @@
   background: var(--background-primary);
 }
 
+.is-hidden {
+  display: none !important;
+}
+
 .brain2-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -69,26 +73,32 @@
   cursor: grab;
 }
 
+.brain2-hint {
+  position: absolute;
+  left: 12px;
+  bottom: 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
 .brain2-inspector {
   position: absolute;
   right: 14px;
   bottom: 14px;
-  width: min(310px, calc(100% - 28px));
+  width: min(320px, calc(100% - 28px));
   max-height: 62%;
   overflow-y: auto;
   padding: 12px 14px;
   border-radius: 10px;
   background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
   z-index: 3;
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.brain2-inspector.is-hidden {
-  display: none;
 }
 
 .brain2-inspector-header {
@@ -130,7 +140,7 @@
 .brain2-inspector-section {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--background-modifier-border);
 }
@@ -141,9 +151,26 @@
   color: var(--text-muted);
 }
 
+.brain2-task-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
 .brain2-inspector-item {
   font-size: 12px;
   color: var(--text-normal);
+}
+
+.brain2-inspector-item.is-done {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.brain2-inline-tags {
+  color: var(--text-muted);
+  font-size: 11px;
 }
 
 .brain2-rel-btn {
@@ -160,4 +187,116 @@
 .brain2-open-note-btn {
   margin-top: 4px;
   width: 100%;
+}
+
+/* Interactive Tasks List View */
+.brain2-tasks-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.brain2-tasks-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+
+.brain2-select {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.brain2-tasks-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 860px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.brain2-tasks-empty {
+  padding: 24px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.brain2-task-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.brain2-task-card.is-done {
+  opacity: 0.55;
+}
+
+.brain2-task-card.is-done .brain2-task-text {
+  text-decoration: line-through;
+}
+
+.brain2-task-cb {
+  margin-top: 3px;
+  cursor: pointer;
+}
+
+.brain2-task-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.brain2-task-text {
+  font-size: 13px;
+  color: var(--text-normal);
+  line-height: 1.35;
+}
+
+.brain2-meta-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.brain2-meta-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+}
+
+.brain2-tag-pill {
+  cursor: pointer;
+}
+
+.brain2-note-link-btn {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: transparent;
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
 }

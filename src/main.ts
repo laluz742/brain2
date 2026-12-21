@@ -9,6 +9,7 @@ import { BrainEngine, VaultBridge, VaultFileInfo } from "./engine";
 import { BRAIN2_GRAPH_VIEW_TYPE, Brain2GraphView } from "./graphView3d";
 import { createProvider } from "./providers";
 import { Brain2SettingTab } from "./settings";
+import { toggleTaskInMarkdown } from "./tasks";
 import {
   BrainPersistedData,
   DEFAULT_SETTINGS,
@@ -331,6 +332,27 @@ export default class Brain2Plugin extends Plugin {
     } finally {
       this.isRunning = false;
     }
+  }
+
+  async toggleTask(notePath: string, taskIndex: number): Promise<void> {
+    const note = this.data.notes[notePath];
+    if (!note || !note.tasks[taskIndex]) return;
+    const task = note.tasks[taskIndex];
+
+    // Toggle in source Markdown note if available
+    const abstractFile = this.app.vault.getAbstractFileByPath(normalizePath(notePath));
+    if (abstractFile instanceof TFile && abstractFile.extension.toLowerCase() === "md") {
+      const content = await this.app.vault.read(abstractFile);
+      const updated = toggleTaskInMarkdown(content, task);
+      if (updated !== null) {
+        await this.app.vault.modify(abstractFile, updated);
+      }
+    }
+
+    // Update local state immediately so 3D Graph and Task List react without delay
+    task.done = !task.done;
+    await this.saveBrainData();
+    this.refreshOpenGraphViews();
   }
 
   async testProviderConnection(): Promise<void> {

@@ -5,11 +5,18 @@ import {
   matchStableClusters,
 } from "./graph";
 import {
+  buildAufgabenMarkdown,
   buildClusterMarkdown,
   buildFokusMarkdown,
   sanitizeFilename,
 } from "./markdown";
 import { AIProvider } from "./providers";
+import {
+  extractFrontmatterProject,
+  inferProjectFromPath,
+  mergeTasks,
+  parseMarkdownTasks,
+} from "./tasks";
 import {
   BrainPersistedData,
   ClusterInfo,
@@ -307,6 +314,12 @@ export class BrainEngine {
       mimeType,
     });
 
+    const parsedTasks = markdownText ? parseMarkdownTasks(markdownText, file.path) : [];
+    const fallbackProject =
+      (markdownText ? extractFrontmatterProject(markdownText) : null) ??
+      inferProjectFromPath(file.path);
+    const mergedTasks = mergeTasks(parsedTasks, extraction.tasks, fallbackProject);
+
     const embedSource = [
       extraction.title,
       extraction.summary,
@@ -327,7 +340,7 @@ export class BrainEngine {
       summary: extraction.summary,
       transcriptOrOcr: extraction.transcriptOrOcr,
       entities: extraction.entities,
-      tasks: extraction.tasks,
+      tasks: mergedTasks,
       explicitLinks,
       pinnedCluster,
       embedding,
@@ -398,6 +411,9 @@ export class BrainEngine {
 
     const fokusMd = buildFokusMarkdown(newClusters, notesByPath, brainDir, nowMs);
     await this.vault.writeBrainFile(`${brainDir}/Fokus.md`, fokusMd);
+
+    const aufgabenMd = buildAufgabenMarkdown(newClusters, notesByPath, brainDir, nowMs);
+    await this.vault.writeBrainFile(`${brainDir}/Aufgaben.md`, aufgabenMd);
 
     const expectedClusterFiles = new Set<string>();
     for (const cluster of newClusters) {

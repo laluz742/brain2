@@ -112,10 +112,13 @@ describe("Brain2 Core Engine", () => {
     expect(Array.isArray(canvas.nodes)).toBe(true);
     expect(canvas.nodes.some((n: { type: string }) => n.type === "group")).toBe(true);
 
-    // Verify Fokus.md contains the urgent task
+    // Verify Fokus.md & Aufgaben.md contain the urgent task
     const fokus = files.get("_brain/Fokus.md")?.content ?? "";
     expect(fokus).toContain("API-Schnittstelle mit Tom finalisieren");
     expect(fokus).toContain("2026-12-21");
+
+    const aufgaben = files.get("_brain/Aufgaben.md")?.content ?? "";
+    expect(aufgaben).toContain("API-Schnittstelle mit Tom finalisieren");
   });
 
   it("raises prominence as a task deadline approaches and lets dormant notes sink", () => {
@@ -130,7 +133,7 @@ describe("Brain2 Core Engine", () => {
       summary: "",
       transcriptOrOcr: null,
       entities: [],
-      tasks: [{ text: "Abgabe", dueDate: "2026-12-21", done: false }],
+      tasks: [{ text: "Abgabe", dueDate: "2026-12-21", done: false, tags: [], project: null }],
       explicitLinks: [],
       embedding: [1, 0],
       processedAt: now,
@@ -149,6 +152,31 @@ describe("Brain2 Core Engine", () => {
     expect(urgentProm.tier).toBe("urgent");
     expect(dormantProm.tier).toBe("dormant");
     expect(urgentProm.score).toBeGreaterThan(dormantProm.score);
+  });
+
+  it("parses - [ ] tasks with #tags, project, due date and toggles checkboxes cleanly", async () => {
+    const { parseMarkdownTasks, toggleTaskInMarkdown } = await import("../src/tasks");
+    const md = [
+      "---",
+      "projekt: ZWP",
+      "---",
+      "- [ ] Verteiler prüfen #revit #elektro 📅 2026-12-24",
+      "- [ ] Angebot abstimmen #budget projekt:Atlas @2026-12-28",
+    ].join("\n");
+
+    const tasks = parseMarkdownTasks(md, "ZWP/Meeting.md");
+    expect(tasks).toHaveLength(2);
+    expect(tasks[0].text).toBe("Verteiler prüfen");
+    expect(tasks[0].tags).toEqual(["revit", "elektro"]);
+    expect(tasks[0].project).toBe("ZWP");
+    expect(tasks[0].dueDate).toBe("2026-12-24");
+
+    expect(tasks[1].project).toBe("Atlas");
+    expect(tasks[1].tags).toEqual(["budget"]);
+    expect(tasks[1].dueDate).toBe("2026-12-28");
+
+    const toggled = toggleTaskInMarkdown(md, tasks[0]);
+    expect(toggled).toContain("- [x] Verteiler prüfen #revit #elektro 📅 2026-12-24");
   });
 
   it("preserves stable cluster names via Jaccard overlap and weights manual links heavier", () => {
