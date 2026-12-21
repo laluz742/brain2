@@ -98,15 +98,34 @@ function createOctahedron(yStretch = 1.38): PolyMesh {
   return ensureOutwardWinding(raw, faces);
 }
 
-// 3. Regular Octahedron (1:1) — Own Notes
-function createNoteCrystal(): PolyMesh {
-  return createOctahedron(1.05);
+// 3. 3D Cube / Hexahedron (8 vertices, 6 square faces) — Own Knowledge Notes (Building Blocks)
+function createCube(): PolyMesh {
+  const s = 0.72;
+  const vertices: Vec3[] = [
+    { x: -s, y: -s, z: -s },
+    { x: s, y: -s, z: -s },
+    { x: s, y: s, z: -s },
+    { x: -s, y: s, z: -s },
+    { x: -s, y: -s, z: s },
+    { x: s, y: -s, z: s },
+    { x: s, y: s, z: s },
+    { x: -s, y: s, z: s },
+  ];
+  const faces: number[][] = [
+    [0, 1, 2, 3], // back
+    [4, 7, 6, 5], // front
+    [0, 4, 5, 1], // top
+    [3, 2, 6, 7], // bottom
+    [0, 3, 7, 4], // left
+    [1, 5, 6, 2], // right
+  ];
+  return ensureOutwardWinding(vertices, faces);
 }
 
-// 4. 3D Hexagonal Prism (12 vertices, 8 faces) — External Clippings / Reference Material
+// 4. Flat 3D Hexagonal Tile Prism (12 vertices, 8 faces) — External Clippings / Reference Material
 function createHexPrism(): PolyMesh {
   const vertices: Vec3[] = [];
-  const h = 0.62;
+  const h = 0.34;
   for (let i = 0; i < 6; i++) {
     const a = (Math.PI / 3) * i;
     vertices.push({ x: Math.cos(a), y: -h, z: Math.sin(a) });
@@ -128,7 +147,7 @@ function createHexPrism(): PolyMesh {
 
 export const MESH_CLUSTER = createIcosahedron();
 export const MESH_TASK = createOctahedron(1.42);
-export const MESH_NOTE = createNoteCrystal();
+export const MESH_NOTE = createCube();
 export const MESH_REFERENCE = createHexPrism();
 
 const LIGHT_DIR = normalize({ x: -0.45, y: -0.58, z: -0.68 });

@@ -1,6 +1,6 @@
 {
   "name": "brain2",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "Ein ruhiges, selbstsortierendes Second Brain für Obsidian (Desktop, iPad & iPhone).",
   "main": "main.js",
   "scripts": {

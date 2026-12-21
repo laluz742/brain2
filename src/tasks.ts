@@ -209,14 +209,35 @@ export function parseMarkdownTasks(
       body = body.replace(/(?:🔼)|(?:\s|^)!2\b/gu, " ");
     }
 
-    // 2. Extract explicit due date
+    // 2. Extract explicit due date (ISO YYYY-MM-DD or German DD.MM.YYYY)
     let dueDate: string | null = null;
-    const dueMatch =
+    const dueIso =
       body.match(/(?:📅|due:|@)\s*(\d{4}-\d{2}-\d{2})/i) ??
       body.match(/\b(\d{4}-\d{2}-\d{2})\b/);
-    if (dueMatch) {
-      dueDate = dueMatch[1];
-      body = body.replace(dueMatch[0], " ");
+    if (dueIso) {
+      dueDate = dueIso[1];
+      body = body.replace(dueIso[0], " ");
+    } else {
+      const dueDe =
+        body.match(/(?:📅|due:|@)\s*(\d{1,2})\.(\d{1,2})\.(\d{4})/i) ??
+        body.match(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/);
+      if (dueDe) {
+        const dd = dueDe[1].padStart(2, "0");
+        const mm = dueDe[2].padStart(2, "0");
+        const yyyy = dueDe[3];
+        dueDate = `${yyyy}-${mm}-${dd}`;
+        body = body.replace(dueDe[0], " ");
+      }
+    }
+
+    // 2b. Extract delegated assignee (@Name, e.g. @Max — runs after @date extraction)
+    let assignee: string | null = null;
+    let waiting = false;
+    const assigneeMatch = body.match(/(?:^|\s)@([a-zA-ZäöüÄÖÜß][a-zA-ZäöüÄÖÜß0-9._-]{1,28})\b/);
+    if (assigneeMatch) {
+      assignee = assigneeMatch[1].trim();
+      waiting = true;
+      body = body.replace(assigneeMatch[0], " ");
     }
 
     // 3. Extract explicit project
@@ -227,7 +248,7 @@ export function parseMarkdownTasks(
       body = body.replace(explicitProjMatch[0], " ");
     }
 
-    // 4. Extract #tags (configured project tags, #projekt/Name, priority tags, and topic tags)
+    // 4. Extract #tags (configured project tags, #projekt/Name, #warten/#delegiert, priority tags, and topic tags)
     const tags: string[] = [];
     const tagMatches = Array.from(body.matchAll(/(?:^|\s)#([a-zA-ZäöüÄÖÜß0-9_/-]+)/g));
     for (const tm of tagMatches) {
@@ -244,6 +265,12 @@ export function parseMarkdownTasks(
       const matchedProj = matchConfiguredProjectTag(rawTag, projectTags);
       if (matchedProj) {
         project = matchedProj;
+        body = body.replace(tm[0], " ");
+        continue;
+      }
+
+      if (lower === "warten" || lower === "waiting" || lower === "delegiert" || lower === "delegated") {
+        waiting = true;
         body = body.replace(tm[0], " ");
         continue;
       }
@@ -280,6 +307,8 @@ export function parseMarkdownTasks(
       priority,
       tags,
       project,
+      assignee,
+      waiting,
       lineIndex: i,
     });
   }

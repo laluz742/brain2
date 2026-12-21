@@ -183,7 +183,7 @@ export class Brain2GraphView extends ItemView {
   private tabTodayBtnEl: HTMLButtonElement | null = null;
 
   // Task list filter state
-  private taskStatusFilter: "open" | "done" | "archived" | "all" = "open";
+  private taskStatusFilter: "open" | "waiting" | "done" | "archived" | "all" = "open";
   private taskProjectFilter = "all";
   private taskTagFilter = "all";
   private taskPriorityFilter: "all" | TaskPriority = "all";
@@ -1328,7 +1328,7 @@ export class Brain2GraphView extends ItemView {
       const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
       if (this.plugin.isProjectArchived(clusterName)) continue;
       note.tasks.forEach((t, idx) => {
-        if (t.done) return;
+        if (t.done || t.waiting || t.assignee) return;
         const proj = t.project || clusterName;
         if (this.plugin.isProjectArchived(proj)) return;
         const eff = computeTaskEffectivePriority(t, nowMs);
@@ -2362,7 +2362,10 @@ export class Brain2GraphView extends ItemView {
 
     if (node.path) {
       const roleWrap = el.createDiv({ cls: "brain2-inspector-section" });
-      roleWrap.createDiv({ cls: "brain2-inspector-label", text: "Handlungsbedarf (Rolle)" });
+      roleWrap.createDiv({
+        cls: "brain2-inspector-label",
+        text: node.kind === "task" ? "Quell-Notiz (Rolle)" : "Handlungsbedarf (Rolle)",
+      });
       const roleGroup = roleWrap.createDiv({ cls: "brain2-role-switcher" });
       const currentRole = this.plugin.getNoteRole(node.path);
       (
@@ -2411,6 +2414,8 @@ export class Brain2GraphView extends ItemView {
       taskIndex: number;
       text: string;
       done: boolean;
+      waiting: boolean;
+      assignee: string | null;
       archived: boolean;
       dueDate: string | null;
       tags: string[];
@@ -2442,6 +2447,8 @@ export class Brain2GraphView extends ItemView {
           taskIndex: idx,
           text: t.text,
           done: t.done,
+          waiting: Boolean(t.waiting || t.assignee),
+          assignee: t.assignee ?? null,
           archived: isArchived,
           dueDate: t.dueDate,
           tags,
@@ -2459,6 +2466,7 @@ export class Brain2GraphView extends ItemView {
     (
       [
         ["open", "Offen"],
+        ["waiting", "Warten auf"],
         ["done", "Erledigt"],
         ["archived", "Archiv"],
         ["all", "Alle"],
@@ -2535,7 +2543,8 @@ export class Brain2GraphView extends ItemView {
     });
 
     const filtered = allTasks.filter((t) => {
-      if (this.taskStatusFilter === "open" && (t.done || t.archived)) return false;
+      if (this.taskStatusFilter === "open" && (t.done || t.archived || t.waiting)) return false;
+      if (this.taskStatusFilter === "waiting" && (t.done || t.archived || !t.waiting)) return false;
       if (this.taskStatusFilter === "done" && (!t.done || t.archived)) return false;
       if (this.taskStatusFilter === "archived" && !t.archived) return false;
       if (this.taskPriorityFilter !== "all" && t.basePriority !== this.taskPriorityFilter) return false;
@@ -2556,7 +2565,10 @@ export class Brain2GraphView extends ItemView {
     if (filtered.length === 0) {
       listWrap.createDiv({
         cls: "brain2-tasks-empty",
-        text: "Keine Aufgaben für diesen Filter. Format: - [ ] Aufgabe #thema prio:hoch projekt:Name 📅 2026-12-24",
+        text:
+          this.taskStatusFilter === "waiting"
+            ? "Keine delegierten Aufgaben. Format: - [ ] Freigabe einholen @Max #Vevin 28.12.2026"
+            : "Keine Aufgaben für diesen Filter. Format: - [ ] Aufgabe #Vevin prio:hoch 24.12.2026",
       });
       return;
     }
@@ -2574,6 +2586,12 @@ export class Brain2GraphView extends ItemView {
       body.createDiv({ cls: "brain2-task-text", text: t.text });
 
       const meta = body.createDiv({ cls: "brain2-meta-pills" });
+      if (t.waiting) {
+        meta.createSpan({
+          cls: "brain2-meta-pill brain2-prio-pill is-high",
+          text: t.assignee ? `⏳ @${t.assignee}` : "⏳ Warten auf",
+        });
+      }
       if (!t.done) {
         const effPill = meta.createSpan({
           cls: `brain2-meta-pill brain2-prio-pill is-${t.effLevel}`,
@@ -2740,7 +2758,7 @@ export class Brain2GraphView extends ItemView {
       if (note.mtime >= sevenDaysAgo) recentNotes.push(note);
 
       note.tasks.forEach((t, idx) => {
-        if (t.done) return;
+        if (t.done || t.waiting || t.assignee) return;
         const proj = t.project || clusterName;
         if (this.plugin.isProjectArchived(proj)) return;
         const eff = computeTaskEffectivePriority(t, nowMs);

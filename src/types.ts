@@ -15,6 +15,8 @@ export interface ExtractedTask {
   priority?: TaskPriority; // explicit user/AI priority (default: medium)
   tags: string[]; // #thema tags without leading '#'
   project: string | null; // explicit project or inferred from folder/frontmatter/cluster
+  assignee?: string | null; // delegated person via @Name (e.g. "Max")
+  waiting?: boolean; // true if delegated (@Name) or tagged #warten/#waiting/#delegiert
   lineIndex?: number; // 0-based line index in source Markdown note for live check-off
 }
 
