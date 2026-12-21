@@ -149,13 +149,28 @@ export class Brain2SettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Private Lebensbereiche (warme Farben & runde Formen)")
+      .setName("Privat-Ordner (warme Farben & runde Formen)")
       .setDesc(
-        "Sport, Familie, Tochter, Liebe, Zuhause, Rezepte, Musik, Gitarre, Urlaub & Ziele werden automatisch erkannt. Hier kannst du eigene Begriffe/Tags ergänzen (kommagetrennt)."
+        "Alles in diesem Hauptordner (Standard: @me) wird klar als Privat erkannt — getrennt von Arbeit (z. B. ZWP)."
       )
       .addText((text) =>
         text
-          .setPlaceholder("z. B. Name der Tochter, Hund, Garten…")
+          .setPlaceholder("@me")
+          .setValue(this.plugin.data.settings.personalFolder || "@me")
+          .onChange(async (value) => {
+            this.plugin.data.settings.personalFolder = value.replace(/^\/+|\/+$/g, "").trim() || "@me";
+            await this.plugin.saveBrainData();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Zusätzliche Privat-Tags (optional)")
+      .setDesc(
+        "Kommagetrennte Tags (z. B. privat, familie, sport), die auch außerhalb des Privat-Ordners als Privat markiert werden."
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("privat, familie, sport")
           .setValue((this.plugin.data.settings.personalTags ?? []).join(", "))
           .onChange(async (value) => {
             this.plugin.data.settings.personalTags = value

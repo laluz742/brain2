@@ -150,6 +150,14 @@ export function inferProjectFromPath(path: string): string | null {
   if (parts.length < 2) return null;
   const folder = parts[0].trim();
   if (!folder || folder.startsWith("_") || folder.startsWith(".")) return null;
+  if (folder.startsWith("@")) {
+    if (parts.length >= 3) {
+      const sub = parts[1].trim();
+      if (sub.toLowerCase() === "_wkt") return "Sport";
+      return sub.replace(/^_+/, "") || "Privat";
+    }
+    return "Privat";
+  }
   return folder;
 }
 

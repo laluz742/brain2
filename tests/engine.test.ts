@@ -110,9 +110,9 @@ describe("Brain2 Core Engine", () => {
       expect(p.startsWith("_brain/")).toBe(true);
     }
 
-    // Verify AGENT_RULES.md is generated and covers whole-life areas
+    // Verify AGENT_RULES.md is generated and documents ZWP / @me / @me/_wkt
     const rulesRaw = files.get("_brain/AGENT_RULES.md")?.content ?? "";
-    expect(rulesRaw).toContain("alle Lebensbereiche");
+    expect(rulesRaw).toContain("@me/_wkt");
     expect(rulesRaw).toContain("#sport");
 
     // Verify Fokus.md & Aufgaben.md contain the urgent task

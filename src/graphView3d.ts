@@ -88,58 +88,26 @@ const PERSONAL_STOPS: Array<{ t: number; rgb: RGB }> = [
   { t: 1.0, rgb: [251, 90, 125] },  // #fb5a7d Warmes Korall-Rosé
 ];
 
-const BUILTIN_PERSONAL_KEYWORDS = [
-  "privat",
-  "familie",
-  "tochter",
-  "liebe",
-  "beziehung",
-  "partner",
-  "sport",
-  "training",
-  "workout",
-  "fitness",
-  "zyklus",
-  "kraft",
-  "laufen",
-  "zuhause",
-  "haus",
-  "wohnung",
-  "garten",
-  "rezept",
-  "rezepte",
-  "kochen",
-  "musik",
-  "gitarre",
-  "song",
-  "urlaub",
-  "reise",
-  "reisen",
-  "ziele",
-  "leben",
-  "gesundheit",
-  "freunde",
-  "hobby",
-  "geschenk",
-  "buch",
-  "bücher",
-];
-
-function isPersonalDomain(
-  pathOrTitle: string,
+function isPersonalNotePath(
+  notePath: string,
   tags: string[] = [],
+  personalFolder = "@me",
   extraPersonalTags: string[] = []
 ): boolean {
-  const lowerText = pathOrTitle.toLowerCase();
+  const folder = personalFolder.replace(/^\/+|\/+$/g, "").trim().toLowerCase() || "@me";
+  const lowerPath = notePath.replace(/^\/+/, "").toLowerCase();
+  if (lowerPath === folder || lowerPath.startsWith(`${folder}/`)) {
+    return true;
+  }
+
   const lowerTags = tags.map((t) => t.toLowerCase());
-  const allKeywords = [
-    ...BUILTIN_PERSONAL_KEYWORDS,
+  const explicitTags = [
+    "privat",
+    "personal",
     ...extraPersonalTags.map((t) => t.replace(/^#/, "").trim().toLowerCase()).filter(Boolean),
   ];
-
-  for (const kw of allKeywords) {
+  for (const kw of explicitTags) {
     if (lowerTags.some((t) => t === kw || t.startsWith(`${kw}/`))) return true;
-    if (lowerText.includes(kw)) return true;
   }
   return false;
 }
@@ -785,6 +753,7 @@ export class Brain2GraphView extends ItemView {
         (activeNoteCountByCluster.get(c.id) ?? 0) > 0
     );
 
+    const personalFolder = this.plugin.data.settings.personalFolder || "@me";
     const extraPersonal = this.plugin.data.settings.personalTags ?? [];
     const totalC = Math.max(1, visibleClusters.length);
     visibleClusters.forEach((c, idx) => {
@@ -795,13 +764,12 @@ export class Brain2GraphView extends ItemView {
       let personalNoteCount = 0;
       for (const p of c.notePaths) {
         const n = notesByPath.get(p);
-        if (n && isPersonalDomain(`${n.path} ${n.title}`, n.tags ?? [], extraPersonal)) {
+        if (n && isPersonalNotePath(n.path, n.tags ?? [], personalFolder, extraPersonal)) {
           personalNoteCount++;
         }
       }
       const isClusterPersonal =
-        isPersonalDomain(`${c.name} ${c.summary}`, [], extraPersonal) ||
-        (c.notePaths.length > 0 && personalNoteCount >= Math.ceil(c.notePaths.length * 0.5));
+        c.notePaths.length > 0 && personalNoteCount >= Math.ceil(c.notePaths.length * 0.5);
 
       const focusScore = isClusterArchived
         ? 0.05
@@ -1235,9 +1203,12 @@ export class Brain2GraphView extends ItemView {
               .filter((e) => !e.task.done);
 
       const isBridge = activeCluster !== null && cid !== activeCluster.id;
-      const isPersonalNote =
-        Boolean(clusterObj?.personal) ||
-        isPersonalDomain(`${note.path} ${note.title}`, note.tags ?? [], extraPersonal);
+      const isPersonalNote = isPersonalNotePath(
+        note.path,
+        note.tags ?? [],
+        personalFolder,
+        extraPersonal
+      );
       const noteFocusScore = isNoteArch
         ? 0.05
         : isNoteRef
