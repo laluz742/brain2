@@ -131,6 +131,12 @@ export function classifyFile(
     if (allPathsSet.has(companionMd)) return null;
   }
 
+  // Skip raw Obsidian pasted screenshot attachments so they don't form standalone clusters
+  const baseName = lower.split("/").pop() ?? "";
+  if (/^pasted image \d+\.(png|jpe?g|webp)$/i.test(baseName)) {
+    return null;
+  }
+
   const ext = file.extension.toLowerCase();
   if (ext === "md") return "note";
   if (IMAGE_EXTS.has(ext)) return "image";

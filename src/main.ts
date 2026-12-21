@@ -6,6 +6,7 @@ import {
   requestUrl,
 } from "obsidian";
 import { BrainEngine, VaultBridge, VaultFileInfo } from "./engine";
+import { BRAIN2_GRAPH_VIEW_TYPE, Brain2GraphView } from "./graphView3d";
 import { createProvider } from "./providers";
 import { Brain2SettingTab } from "./settings";
 import {
@@ -49,20 +50,26 @@ export default class Brain2Plugin extends Plugin {
   async onload(): Promise<void> {
     await this.loadBrainData();
 
+    this.registerView(
+      BRAIN2_GRAPH_VIEW_TYPE,
+      (leaf) => new Brain2GraphView(leaf, this)
+    );
+
     this.addSettingTab(new Brain2SettingTab(this.app, this));
 
     this.statusEl = this.addStatusBarItem();
     this.statusEl.addClass("brain2-status");
     this.setStatus("Brain2 bereit");
 
-    this.addRibbonIcon("brain", "Brain2: Karte öffnen", async () => {
-      await this.openBrainFile("Karte.canvas");
+    // Primary ribbon icon opens the interactive 3D Network Graph
+    this.addRibbonIcon("brain", "Brain2: 3D Graph öffnen", async () => {
+      await this.activate3DGraphView();
     });
 
     this.addCommand({
-      id: "brain2-open-karte",
-      name: "Karte öffnen (_brain/Karte.canvas)",
-      callback: async () => this.openBrainFile("Karte.canvas"),
+      id: "brain2-open-3d-graph",
+      name: "3D Graph öffnen",
+      callback: async () => this.activate3DGraphView(),
     });
 
     this.addCommand({
@@ -75,6 +82,12 @@ export default class Brain2Plugin extends Plugin {
       id: "brain2-sync-now",
       name: "Jetzt aktualisieren",
       callback: async () => this.runSync(true),
+    });
+
+    this.addCommand({
+      id: "brain2-full-rebuild",
+      name: "Alles neu aufbauen (Index & Cluster zurücksetzen)",
+      callback: async () => this.runFullRebuild(true),
     });
 
     // Quiet vault watchers: ignore _brain/ and wait for a typing pause
@@ -152,6 +165,29 @@ export default class Brain2Plugin extends Plugin {
     }
   }
 
+  private refreshOpenGraphViews(): void {
+    const leaves = this.app.workspace.getLeavesOfType(BRAIN2_GRAPH_VIEW_TYPE);
+    for (const leaf of leaves) {
+      if (leaf.view instanceof Brain2GraphView) {
+        leaf.view.refreshData();
+      }
+    }
+  }
+
+  async activate3DGraphView(): Promise<void> {
+    const { workspace } = this.app;
+    let leaf = workspace.getLeavesOfType(BRAIN2_GRAPH_VIEW_TYPE)[0];
+    if (!leaf) {
+      leaf = workspace.getLeaf(false);
+      await leaf.setViewState({ type: BRAIN2_GRAPH_VIEW_TYPE, active: true });
+    }
+    workspace.revealLeaf(leaf);
+
+    if (Object.keys(this.data.notes).length === 0) {
+      void this.runSync(false);
+    }
+  }
+
   private scheduleQuietSync(): void {
     if (this.debounceTimer !== null) {
       window.clearTimeout(this.debounceTimer);
@@ -226,6 +262,24 @@ export default class Brain2Plugin extends Plugin {
     };
   }
 
+  async runFullRebuild(showNotice: boolean): Promise<void> {
+    if (this.isRunning) {
+      if (showNotice) new Notice("Brain2 arbeitet bereits…");
+      return;
+    }
+    this.data.notes = {};
+    this.data.clusters = [];
+    this.data.edges = [];
+    this.data.queue = [];
+    this.data.lastClusteredAt = 0;
+    await this.saveBrainData();
+    this.refreshOpenGraphViews();
+    if (showNotice) {
+      new Notice("Brain2: Index geleert — baue Graph & Cluster komplett neu auf…");
+    }
+    await this.runSync(showNotice);
+  }
+
   async runSync(showNotice: boolean): Promise<void> {
     if (this.isRunning) return;
     this.isRunning = true;
@@ -240,10 +294,12 @@ export default class Brain2Plugin extends Plugin {
       );
 
       const res = await engine.syncAll(Date.now());
-      this.setStatus(`Brain2 · ${res.clusters} Cluster`);
+      this.setStatus(`Brain2 · ${res.clusters} Cluster (${provider.name})`);
+      this.refreshOpenGraphViews();
+
       if (showNotice) {
         new Notice(
-          `Brain2 aktualisiert: ${res.processed} verarbeitet, ${res.clusters} Cluster${
+          `Brain2 aktualisiert (${provider.name}): ${res.processed} verarbeitet, ${res.clusters} Cluster${
             res.failed ? `, ${res.failed} warten auf Wiederholung` : ""
           }.`
         );

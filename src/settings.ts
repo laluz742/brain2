@@ -116,14 +116,23 @@ export class Brain2SettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Jetzt aktualisieren")
-      .setDesc("Verarbeitet neue/geänderte Einträge und baut _brain/ sofort neu auf.")
+      .setName("Aktualisieren / Neu aufbauen")
+      .setDesc(
+        "„Jetzt verarbeiten“ liest nur neue/geänderte Notizen. „Alles neu aufbauen“ leert den Cache und baut alle Cluster & Namen komplett neu (z. B. nach Wechsel auf Gemini/OpenAI)."
+      )
       .addButton((btn) =>
         btn
           .setButtonText("Jetzt verarbeiten")
-          .setCta()
           .onClick(async () => {
             await this.plugin.runSync(true);
+          })
+      )
+      .addButton((btn) =>
+        btn
+          .setButtonText("Alles neu aufbauen")
+          .setCta()
+          .onClick(async () => {
+            await this.plugin.runFullRebuild(true);
           })
       );
   }
