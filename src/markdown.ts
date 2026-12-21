@@ -22,7 +22,9 @@ export function buildFokusMarkdown(
   clusters: ClusterInfo[],
   notesByPath: Map<string, IndexedNote>,
   brainFolder: string,
-  nowMs: number
+  nowMs: number,
+  archivedPaths: Set<string> = new Set(),
+  archivedProjects: Set<string> = new Set()
 ): string {
   const lines: string[] = [
     "---",
@@ -56,8 +58,12 @@ export function buildFokusMarkdown(
   }> = [];
 
   for (const note of notesByPath.values()) {
+    if (note.archived || archivedPaths.has(note.path)) continue;
+    const clusterName = clusterNameByPath.get(note.path) ?? "Ohne Cluster";
     for (const t of note.tasks) {
       if (t.done) continue;
+      const proj = t.project || clusterName;
+      if (archivedProjects.has(proj)) continue;
       const eff = computeTaskEffectivePriority(t, nowMs);
       openTasks.push({
         text: t.text,
@@ -66,7 +72,7 @@ export function buildFokusMarkdown(
         project: t.project ?? null,
         notePath: note.path,
         noteTitle: note.title,
-        clusterName: clusterNameByPath.get(note.path) ?? "Ohne Cluster",
+        clusterName,
         effScore: eff.score,
         prioLabel: formatPriorityLabel(eff.basePriority),
       });
@@ -118,7 +124,9 @@ export function buildAufgabenMarkdown(
   clusters: ClusterInfo[],
   notesByPath: Map<string, IndexedNote>,
   brainFolder: string,
-  nowMs: number
+  nowMs: number,
+  archivedPaths: Set<string> = new Set(),
+  archivedProjects: Set<string> = new Set()
 ): string {
   const clusterNameByPath = new Map<string, string>();
   for (const c of clusters) {
@@ -138,9 +146,11 @@ export function buildAufgabenMarkdown(
   >();
 
   for (const note of notesByPath.values()) {
+    if (note.archived || archivedPaths.has(note.path)) continue;
     const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
     for (const t of note.tasks) {
       const proj = t.project || clusterName;
+      if (archivedProjects.has(proj)) continue;
       const list = byProject.get(proj) ?? [];
       list.push({
         text: t.text,

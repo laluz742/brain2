@@ -125,12 +125,21 @@ export default class Brain2Plugin extends Plugin {
       })
     );
 
-    // Resume persisted jobs after Obsidian restarts
+    // Startup delta check (picks up notes synced while Obsidian was closed) + periodic local priority refresh
     this.app.workspace.onLayoutReady(() => {
-      if (this.data.queue.length > 0 && this.isAutoProcessEnabledOnThisDevice()) {
-        this.scheduleQuietSync();
+      if (this.isAutoProcessEnabledOnThisDevice()) {
+        window.setTimeout(() => {
+          void this.runSync(false);
+        }, 4000);
       }
     });
+
+    // Every 30 min: refresh dynamic priorities locally (0 API cost)
+    this.registerInterval(
+      window.setInterval(() => {
+        this.refreshOpenGraphViews();
+      }, 30 * 60 * 1000)
+    );
   }
 
   isAutoProcessEnabledOnThisDevice(): boolean {
@@ -162,6 +171,8 @@ export default class Brain2Plugin extends Plugin {
       clusters: raw?.clusters ?? [],
       edges: raw?.edges ?? [],
       savedAssociations: raw?.savedAssociations ?? [],
+      archivedPaths: raw?.archivedPaths ?? [],
+      archivedProjects: raw?.archivedProjects ?? [],
       queue: raw?.queue ?? [],
       lastClusteredAt: raw?.lastClusteredAt ?? 0,
     };
@@ -423,6 +434,44 @@ export default class Brain2Plugin extends Plugin {
     await this.saveBrainData();
     this.refreshOpenGraphViews();
     new Notice("Assoziation entfernt.");
+  }
+
+  isNoteArchived(notePath: string): boolean {
+    const note = this.data.notes[notePath];
+    if (note?.archived) return true;
+    return (this.data.archivedPaths ?? []).includes(notePath);
+  }
+
+  isProjectArchived(projectName: string): boolean {
+    return (this.data.archivedProjects ?? []).includes(projectName);
+  }
+
+  async toggleArchiveNote(notePath: string): Promise<void> {
+    if (!this.data.archivedPaths) this.data.archivedPaths = [];
+    const idx = this.data.archivedPaths.indexOf(notePath);
+    if (idx >= 0) {
+      this.data.archivedPaths.splice(idx, 1);
+      new Notice("Notiz wieder aktiv (Aufgaben wieder im Fokus).");
+    } else {
+      this.data.archivedPaths.push(notePath);
+      new Notice("Notiz abgeschlossen/archiviert — bleibt für Assoziationen erhalten.");
+    }
+    await this.saveBrainData();
+    this.refreshOpenGraphViews();
+  }
+
+  async toggleArchiveProject(projectName: string): Promise<void> {
+    if (!this.data.archivedProjects) this.data.archivedProjects = [];
+    const idx = this.data.archivedProjects.indexOf(projectName);
+    if (idx >= 0) {
+      this.data.archivedProjects.splice(idx, 1);
+      new Notice(`Projekt „${projectName}“ wieder aktiv.`);
+    } else {
+      this.data.archivedProjects.push(projectName);
+      new Notice(`Projekt „${projectName}“ archiviert — Inhalte bleiben als Assoziationen erhalten.`);
+    }
+    await this.saveBrainData();
+    this.refreshOpenGraphViews();
   }
 
   async testProviderConnection(): Promise<void> {

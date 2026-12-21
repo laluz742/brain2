@@ -80,6 +80,25 @@ export function extractFrontmatterCluster(markdown: string): string | undefined 
   return line[1].trim().replace(/^["']|["']$/g, "") || undefined;
 }
 
+export function detectArchivedNote(markdown: string | undefined, path: string): boolean {
+  const lowerPath = path.toLowerCase();
+  if (/(?:^|\/)(?:archiv|archive|abgeschlossen)\//i.test(lowerPath)) {
+    return true;
+  }
+  if (!markdown) return false;
+  const fm = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fm) return false;
+  if (/^brain_archived\s*:\s*true\b/im.test(fm[1])) return true;
+  const statusMatch = fm[1].match(/^status\s*:\s*(.+)$/im);
+  if (statusMatch) {
+    const val = statusMatch[1].trim().replace(/^["']|["']$/g, "").toLowerCase();
+    if (["done", "completed", "abgeschlossen", "erledigt", "archived", "archiv", "archiviert"].includes(val)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function extractExplicitLinks(
   markdown: string,
   allNotePaths: string[]
@@ -343,6 +362,7 @@ export class BrainEngine {
       tasks: mergedTasks,
       explicitLinks,
       pinnedCluster,
+      archived: detectArchivedNote(markdownText, file.path),
       embedding,
       processedAt: nowMs,
     };
@@ -410,10 +430,27 @@ export class BrainEngine {
       JSON.stringify(canvasData, null, 2)
     );
 
-    const fokusMd = buildFokusMarkdown(newClusters, notesByPath, brainDir, nowMs);
+    const archivedPathsSet = new Set(this.data.archivedPaths ?? []);
+    const archivedProjectsSet = new Set(this.data.archivedProjects ?? []);
+
+    const fokusMd = buildFokusMarkdown(
+      newClusters,
+      notesByPath,
+      brainDir,
+      nowMs,
+      archivedPathsSet,
+      archivedProjectsSet
+    );
     await this.vault.writeBrainFile(`${brainDir}/Fokus.md`, fokusMd);
 
-    const aufgabenMd = buildAufgabenMarkdown(newClusters, notesByPath, brainDir, nowMs);
+    const aufgabenMd = buildAufgabenMarkdown(
+      newClusters,
+      notesByPath,
+      brainDir,
+      nowMs,
+      archivedPathsSet,
+      archivedProjectsSet
+    );
     await this.vault.writeBrainFile(`${brainDir}/Aufgaben.md`, aufgabenMd);
 
     const expectedClusterFiles = new Set<string>();

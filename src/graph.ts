@@ -235,7 +235,14 @@ export function detectCommunities(
  * - Open tasks with approaching deadlines push it strongly forward
  * - Untouched notes without upcoming deadlines sink gently into dormant state
  */
-export function computeNoteProminence(note: IndexedNote, nowMs: number): ProminenceInfo {
+export function computeNoteProminence(
+  note: IndexedNote,
+  nowMs: number,
+  archivedPaths?: Set<string>
+): ProminenceInfo {
+  if (note.archived || archivedPaths?.has(note.path)) {
+    return { score: 0.12, tier: "dormant", nearestDueDays: null };
+  }
   const ageDays = Math.max(0, (nowMs - note.mtime) / DAY_MS);
   const recency = Math.max(0.12, Math.exp(-ageDays / 14));
 

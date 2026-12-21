@@ -85,6 +85,8 @@ describe("Brain2 Core Engine", () => {
       clusters: [],
       edges: [],
       savedAssociations: [],
+      archivedPaths: [],
+      archivedProjects: [],
       queue: [],
       lastClusteredAt: 0,
     };
@@ -289,5 +291,35 @@ describe("Brain2 Core Engine", () => {
     expect(nearScore).toBeGreaterThan(farScore);
     expect(dueScore).toBeGreaterThan(nearScore);
     expect(computeTaskEffectivePriority(parsed[0], dayNear).score).toBeGreaterThan(nearScore);
+  });
+
+  it("detects archived notes from frontmatter/folder and keeps their knowledge for associations without cluttering Fokus.md", async () => {
+    const { detectArchivedNote } = await import("../src/engine");
+    const { buildFokusMarkdown } = await import("../src/markdown");
+    const now = Date.parse("2026-12-21T08:00:00Z");
+
+    expect(detectArchivedNote("---\nstatus: abgeschlossen\n---\nText", "Vevin/M1.md")).toBe(true);
+    expect(detectArchivedNote("Text", "Archiv/Alt.md")).toBe(true);
+    expect(detectArchivedNote("Text", "Vevin/Aktiv.md")).toBe(false);
+
+    const archivedNote: IndexedNote = {
+      path: "Vevin/Milestone 1.0.md",
+      kind: "note",
+      mtime: now,
+      contentHash: "a",
+      title: "Milestone 1.0",
+      summary: "Abgeschlossener Meilenstein",
+      transcriptOrOcr: null,
+      entities: ["Vevin"],
+      tasks: [{ text: "Alte Checkliste", dueDate: "2026-12-21", done: false, tags: [], project: "Vevin" }],
+      explicitLinks: [],
+      archived: true,
+      embedding: [1, 0],
+      processedAt: now,
+    };
+
+    expect(computeNoteProminence(archivedNote, now).tier).toBe("dormant");
+    const fokus = buildFokusMarkdown([], new Map([[archivedNote.path, archivedNote]]), "_brain", now);
+    expect(fokus).not.toContain("Alte Checkliste");
   });
 });

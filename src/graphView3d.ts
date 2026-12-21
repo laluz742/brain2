@@ -97,6 +97,7 @@ export class Brain2GraphView extends ItemView {
   private focusedClusterId: string | null = null;
   private focusedTaskRef: { path: string; taskIndex: number } | null = null;
   private showTasksInGraph = false;
+  private showArchivedInGraph = false;
   private showFocusPanel = true;
   private searchQuery = "";
 
@@ -114,7 +115,7 @@ export class Brain2GraphView extends ItemView {
   private tabTasksBtnEl: HTMLButtonElement | null = null;
 
   // Task list filter state
-  private taskStatusFilter: "open" | "done" | "all" = "open";
+  private taskStatusFilter: "open" | "done" | "archived" | "all" = "open";
   private taskProjectFilter = "all";
   private taskTagFilter = "all";
   private taskPriorityFilter: "all" | TaskPriority = "all";
@@ -259,6 +260,17 @@ export class Brain2GraphView extends ItemView {
     tasksToggleBtn.addEventListener("click", () => {
       this.showTasksInGraph = !this.showTasksInGraph;
       tasksToggleBtn.toggleClass("is-active", this.showTasksInGraph);
+      this.rebuildSimulation();
+    });
+
+    const archivToggleBtn = rightGroup.createEl("button", {
+      cls: "brain2-btn",
+      text: "Archiv",
+    });
+    archivToggleBtn.title = "Abgeschlossene/archivierte Notizen im Überblick ein- oder ausblenden";
+    archivToggleBtn.addEventListener("click", () => {
+      this.showArchivedInGraph = !this.showArchivedInGraph;
+      archivToggleBtn.toggleClass("is-active", this.showArchivedInGraph);
       this.rebuildSimulation();
     });
 
@@ -461,20 +473,39 @@ export class Brain2GraphView extends ItemView {
 
     let totalOpenTasks = 0;
     const openTasksByCluster = new Map<string, number>();
+    const activeNoteCountByCluster = new Map<string, number>();
 
     for (const c of sortedClusters) {
       let cOpen = 0;
+      let cActive = 0;
+      const clusterArchived = this.plugin.isProjectArchived(c.name);
       for (const p of c.notePaths) {
         noteToClusterId.set(p, c.id);
         const n = notesByPath.get(p);
-        if (n) cOpen += n.tasks.filter((t) => !t.done).length;
+        if (!n) continue;
+        const noteArchived = clusterArchived || this.plugin.isNoteArchived(p);
+        if (!noteArchived) {
+          cActive++;
+          cOpen += n.tasks.filter(
+            (t) => !t.done && !this.plugin.isProjectArchived(t.project || c.name)
+          ).length;
+        }
       }
+      activeNoteCountByCluster.set(c.id, cActive);
       openTasksByCluster.set(c.id, cOpen);
       totalOpenTasks += cOpen;
     }
 
-    const totalC = Math.max(1, sortedClusters.length);
-    sortedClusters.forEach((c, idx) => {
+    const visibleClusters = sortedClusters.filter(
+      (c) =>
+        this.showArchivedInGraph ||
+        this.graphMode === "task" ||
+        Boolean(this.searchQuery) ||
+        (activeNoteCountByCluster.get(c.id) ?? 0) > 0
+    );
+
+    const totalC = Math.max(1, visibleClusters.length);
+    visibleClusters.forEach((c, idx) => {
       const color = CLUSTER_PALETTE[idx % CLUSTER_PALETTE.length];
       clusterColorById.set(c.id, color);
 
@@ -490,6 +521,10 @@ export class Brain2GraphView extends ItemView {
       };
       clusterAnchorById.set(c.id, anchor);
 
+      const shownNoteCount = this.showArchivedInGraph
+        ? c.notePaths.length
+        : activeNoteCountByCluster.get(c.id) ?? c.notePaths.length;
+
       this.simClusters.push({
         id: c.id,
         name: c.name,
@@ -498,7 +533,7 @@ export class Brain2GraphView extends ItemView {
         prominence: c.prominence,
         tier: c.tier,
         anchor,
-        noteCount: c.notePaths.length,
+        noteCount: shownNoteCount,
         openTaskCount: openTasksByCluster.get(c.id) ?? 0,
       });
     });
@@ -894,9 +929,13 @@ export class Brain2GraphView extends ItemView {
     }> = [];
 
     for (const note of Object.values(this.plugin.data.notes)) {
+      if (this.plugin.isNoteArchived(note.path)) continue;
       const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
+      if (this.plugin.isProjectArchived(clusterName)) continue;
       note.tasks.forEach((t, idx) => {
         if (t.done) return;
+        const proj = t.project || clusterName;
+        if (this.plugin.isProjectArchived(proj)) return;
         const eff = computeTaskEffectivePriority(t, nowMs);
         openTasks.push({
           notePath: note.path,
@@ -904,7 +943,7 @@ export class Brain2GraphView extends ItemView {
           taskIndex: idx,
           text: t.text,
           dueDate: t.dueDate,
-          project: t.project || clusterName,
+          project: proj,
           mtime: note.mtime,
           effScore: eff.score,
           effLevel: eff.level,
@@ -1685,6 +1724,19 @@ export class Brain2GraphView extends ItemView {
       });
     }
 
+    if (node.path) {
+      const archived = this.plugin.isNoteArchived(node.path);
+      const archBtn = el.createEl("button", {
+        cls: "brain2-btn",
+        text: archived ? "Aus Archiv reaktivieren" : "Notiz abschließen / archivieren",
+      });
+      archBtn.title =
+        "Blendet alte Aufgaben aus dem Fokus aus; der Inhalt bleibt für Assoziationen & Suche erhalten.";
+      archBtn.addEventListener("click", async () => {
+        await this.plugin.toggleArchiveNote(node.path);
+      });
+    }
+
     const openBtn = el.createEl("button", {
       cls: "brain2-btn brain2-btn-primary brain2-open-note-btn",
       text: "Notiz in Obsidian öffnen",
@@ -1714,6 +1766,7 @@ export class Brain2GraphView extends ItemView {
       taskIndex: number;
       text: string;
       done: boolean;
+      archived: boolean;
       dueDate: string | null;
       tags: string[];
       project: string;
@@ -1727,8 +1780,13 @@ export class Brain2GraphView extends ItemView {
 
     for (const note of Object.values(this.plugin.data.notes)) {
       const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
+      const noteArchived = this.plugin.isNoteArchived(note.path);
       note.tasks.forEach((t, idx) => {
         const project = t.project || clusterName;
+        const isArchived =
+          noteArchived ||
+          this.plugin.isProjectArchived(project) ||
+          this.plugin.isProjectArchived(clusterName);
         const tags = t.tags ?? [];
         const eff = computeTaskEffectivePriority(t, nowMs);
         projectsSet.add(project);
@@ -1739,6 +1797,7 @@ export class Brain2GraphView extends ItemView {
           taskIndex: idx,
           text: t.text,
           done: t.done,
+          archived: isArchived,
           dueDate: t.dueDate,
           tags,
           project,
@@ -1756,6 +1815,7 @@ export class Brain2GraphView extends ItemView {
       [
         ["open", "Offen"],
         ["done", "Erledigt"],
+        ["archived", "Archiv"],
         ["all", "Alle"],
       ] as const
     ).forEach(([key, label]) => {
@@ -1793,13 +1853,28 @@ export class Brain2GraphView extends ItemView {
     Array.from(projectsSet)
       .sort((a, b) => a.localeCompare(b))
       .forEach((p) => {
-        const opt = projSelect.createEl("option", { value: p, text: p });
+        const isArch = this.plugin.isProjectArchived(p);
+        const opt = projSelect.createEl("option", {
+          value: p,
+          text: isArch ? `${p} (Archiv)` : p,
+        });
         if (this.taskProjectFilter === p) opt.selected = true;
       });
     projSelect.addEventListener("change", () => {
       this.taskProjectFilter = projSelect.value;
       this.renderTasksView();
     });
+
+    if (this.taskProjectFilter !== "all") {
+      const projArch = this.plugin.isProjectArchived(this.taskProjectFilter);
+      const archProjBtn = selectGroup.createEl("button", {
+        cls: "brain2-btn",
+        text: projArch ? "Projekt reaktivieren" : "Projekt archivieren",
+      });
+      archProjBtn.addEventListener("click", async () => {
+        await this.plugin.toggleArchiveProject(this.taskProjectFilter);
+      });
+    }
 
     const tagSelect = selectGroup.createEl("select", { cls: "brain2-select" });
     tagSelect.createEl("option", { value: "all", text: "Alle #Tags" });
@@ -1815,8 +1890,9 @@ export class Brain2GraphView extends ItemView {
     });
 
     const filtered = allTasks.filter((t) => {
-      if (this.taskStatusFilter === "open" && t.done) return false;
-      if (this.taskStatusFilter === "done" && !t.done) return false;
+      if (this.taskStatusFilter === "open" && (t.done || t.archived)) return false;
+      if (this.taskStatusFilter === "done" && (!t.done || t.archived)) return false;
+      if (this.taskStatusFilter === "archived" && !t.archived) return false;
       if (this.taskPriorityFilter !== "all" && t.basePriority !== this.taskPriorityFilter) return false;
       if (this.taskProjectFilter !== "all" && t.project !== this.taskProjectFilter) return false;
       if (this.taskTagFilter !== "all" && !t.tags.includes(this.taskTagFilter)) return false;
