@@ -88,7 +88,7 @@ const PERSONAL_STOPS: Array<{ t: number; rgb: RGB }> = [
   { t: 1.0, rgb: [251, 90, 125] },  // #fb5a7d Warmes Korall-Rosé
 ];
 
-function isPersonalNotePath(
+function isWorkStylePath(
   notePath: string,
   workFolders: string[] = ["ZWP", "precise"],
   brainFolder = "_brain"
@@ -103,10 +103,40 @@ function isPersonalNotePath(
     .filter(Boolean);
   for (const wf of folders) {
     if (lowerPath === wf || lowerPath.startsWith(`${wf}/`)) {
-      return false; // Work (ZWP, precise, ...)
+      return true;
     }
   }
-  return true; // Everything else outside _brain is Personal
+  return false;
+}
+
+function isPersonalNotePath(
+  notePath: string,
+  workFolders: string[] = ["ZWP", "precise"],
+  brainFolder = "_brain"
+): boolean {
+  const lowerPath = notePath.replace(/^\/+/, "").toLowerCase();
+  const cleanBrain = brainFolder.replace(/^\/+|\/+$/g, "").trim().toLowerCase() || "_brain";
+  if (lowerPath === cleanBrain || lowerPath.startsWith(`${cleanBrain}/`)) {
+    return false;
+  }
+  return !isWorkStylePath(notePath, workFolders, brainFolder);
+}
+
+/**
+ * For the Alle | Arbeit | Privat switcher:
+ * - "Arbeit" shows main work folders (e.g. ZWP/), excluding "precise"
+ * - "Privat" includes personal notes AND "precise/" (styled like work, grouped under Privat)
+ */
+function isPrivatBucketPath(
+  notePath: string,
+  workFolders: string[] = ["ZWP", "precise"],
+  brainFolder = "_brain"
+): boolean {
+  const lowerPath = notePath.replace(/^\/+/, "").toLowerCase();
+  if (lowerPath === "precise" || lowerPath.startsWith("precise/")) {
+    return true;
+  }
+  return isPersonalNotePath(notePath, workFolders, brainFolder);
 }
 
 const ARCHIVED_RGB: RGB = [58, 64, 96]; // #3a4060 sanft verblasstes Nacht-Indigo
@@ -289,8 +319,8 @@ export class Brain2GraphView extends ItemView {
     if (this.domainFilter === "all") return true;
     const workFolders = this.plugin.data.settings.workFolders ?? ["ZWP", "precise"];
     const brainFolder = this.plugin.data.settings.brainFolder || "_brain";
-    const isPersonal = isPersonalNotePath(notePath, workFolders, brainFolder);
-    return this.domainFilter === "personal" ? isPersonal : !isPersonal;
+    const inPrivatBucket = isPrivatBucketPath(notePath, workFolders, brainFolder);
+    return this.domainFilter === "personal" ? inPrivatBucket : !inPrivatBucket;
   }
 
   private setDomainFilter(next: "all" | "work" | "personal"): void {
