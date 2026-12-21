@@ -1,4 +1,11 @@
 import { ItemView, Platform, WorkspaceLeaf } from "obsidian";
+import {
+  drawPolyhedron3D,
+  MESH_CLUSTER,
+  MESH_NOTE,
+  MESH_REFERENCE,
+  MESH_TASK,
+} from "./geometry3d";
 import { buildTaskSubgraph, buildTopicSubgraph, computeNoteProminence } from "./graph";
 import type Brain2Plugin from "./main";
 import { computeTaskEffectivePriority, formatPriorityLabel } from "./tasks";
@@ -195,6 +202,7 @@ export class Brain2GraphView extends ItemView {
   private goalDistance = 680;
 
   private selectedId: string | null = null;
+  private selectionHistory: string[] = [];
   private hoveredId: string | null = null;
 
   private dragMode: "none" | "orbit" | "pan" = "none";
@@ -1118,6 +1126,12 @@ export class Brain2GraphView extends ItemView {
       }
     }
 
+    const degreeByPath = new Map<string, number>();
+    for (const e of edges) {
+      degreeByPath.set(e.from, (degreeByPath.get(e.from) ?? 0) + 1);
+      degreeByPath.set(e.to, (degreeByPath.get(e.to) ?? 0) + 1);
+    }
+
     notesToShow.forEach((note, idx) => {
       const archivedPathsSet = new Set(this.plugin.data.archivedPaths ?? []);
       const refPathsSet = new Set(this.plugin.data.referencePaths ?? []);
@@ -1177,17 +1191,20 @@ export class Brain2GraphView extends ItemView {
         };
       }
 
-      const radius = isNoteArch
-        ? 3.4
+      const deg = degreeByPath.get(note.path) ?? 0;
+      const degreeBoost = isNoteArch ? 0 : Math.min(6.5, Math.sqrt(deg) * 1.45);
+      const baseRadius = isNoteArch
+        ? 3.8
         : isNoteRef
-          ? 4.4
+          ? 5.0
           : isBridge
-            ? 4.2
+            ? 4.6
             : prom.tier === "urgent"
               ? 7.8
               : prom.tier === "active"
-                ? 6.2
-                : 4.8;
+                ? 6.4
+                : 5.0;
+      const radius = baseRadius + degreeBoost;
 
       this.simNodes.push({
         id: `note:${note.path}`,
@@ -1212,30 +1229,33 @@ export class Brain2GraphView extends ItemView {
         for (const { task, tIdx } of openTaskEntries) {
           const taskId = `task:${note.path}#${tIdx}`;
           const eff = computeTaskEffectivePriority(task, nowMs);
-          const taskScore = Math.max(0.55, eff.score / 100);
-          const taskUrgent = eff.level === "critical" || (prom.nearestDueDays !== null && prom.nearestDueDays <= 3);
+          const norm = Math.max(0, Math.min(1, eff.score / 100));
+          const taskUrgent =
+            eff.level === "critical" || (prom.nearestDueDays !== null && prom.nearestDueDays <= 3);
+          const taskColor = rgbToHex(mixRgb([196, 62, 166], [255, 42, 146], norm));
+          const taskRadius = 5.5 + norm * 8.5; // 5.5..14.0 scaled directly by calculated dynamic priority
           this.simNodes.push({
             id: taskId,
             kind: "task",
             path: note.path,
             taskIndex: tIdx,
             title: task.text,
-            summary: `Aus ${note.title}`,
+            summary: `Prio ${eff.score} · Aus ${note.title}`,
             clusterId: cid,
-            clusterColor: focusTemperatureColor(taskScore, false),
-            prominence: taskScore,
+            clusterColor: taskColor,
+            prominence: Math.max(0.75, norm),
             tier: taskUrgent ? "urgent" : "active",
             dueDate: task.dueDate,
             done: task.done,
             tags: task.tags ?? [],
             project: task.project ?? null,
             pos: {
-              x: pos.x + (hashSeed(taskId + "x") - 0.5) * 55,
-              y: pos.y + (hashSeed(taskId + "y") - 0.5) * 55,
-              z: pos.z + 25,
+              x: pos.x + (hashSeed(taskId + "x") - 0.5) * 62,
+              y: pos.y + (hashSeed(taskId + "y") - 0.5) * 62,
+              z: pos.z + 32 + norm * 24,
             },
             vel: { x: 0, y: 0, z: 0 },
-            radius: taskUrgent ? 5.2 : 4.2,
+            radius: taskRadius,
           });
 
           this.simEdges.push({
@@ -1719,114 +1739,39 @@ export class Brain2GraphView extends ItemView {
         ctx.fill();
       }
 
-      if (node.kind === "task") {
-        // Matte Low-Poly Faceted Obsidian Crystal (no glossy bubble highlight)
-        const top = { x: sx, y: sy - sr * 1.32 };
-        const right = { x: sx + sr * 1.02, y: sy - sr * 0.08 };
-        const bottom = { x: sx, y: sy + sr * 1.28 };
-        const left = { x: sx - sr * 1.02, y: sy + sr * 0.08 };
-        const ridgeTop = { x: sx - sr * 0.16, y: sy - sr * 0.22 };
-        const ridgeBot = { x: sx + sr * 0.14, y: sy + sr * 0.32 };
+      const mesh =
+        node.kind === "cluster"
+          ? MESH_CLUSTER
+          : node.kind === "task"
+            ? MESH_TASK
+            : node.reference
+              ? MESH_REFERENCE
+              : MESH_NOTE;
 
-        const facets: Array<{ pts: Array<{ x: number; y: number }>; col: RGB }> = [
-          { pts: [top, ridgeTop, left], col: mixRgb(baseRgb, [255, 255, 255], 0.34) },
-          { pts: [top, right, ridgeTop], col: mixRgb(baseRgb, [255, 255, 255], 0.1) },
-          { pts: [left, ridgeTop, ridgeBot, bottom], col: mixRgb(baseRgb, [20, 18, 48], 0.22) },
-          { pts: [ridgeTop, right, bottom, ridgeBot], col: mixRgb(baseRgb, [14, 12, 34], 0.42) },
-        ];
-        for (const f of facets) {
-          ctx.beginPath();
-          ctx.moveTo(f.pts[0].x, f.pts[0].y);
-          for (let k = 1; k < f.pts.length; k++) ctx.lineTo(f.pts[k].x, f.pts[k].y);
-          ctx.closePath();
-          ctx.fillStyle = rgbaCss(f.col, 0.96);
-          ctx.fill();
-        }
-        ctx.beginPath();
-        ctx.moveTo(top.x, top.y);
-        ctx.lineTo(right.x, right.y);
-        ctx.lineTo(bottom.x, bottom.y);
-        ctx.lineTo(left.x, left.y);
-        ctx.closePath();
-        ctx.strokeStyle = isFocused || (this.searchQuery && isMatch)
-          ? textColor
-          : rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.42), 0.7);
-        ctx.lineWidth = isFocused ? 1.8 : 1.0;
-        ctx.stroke();
-      } else if (node.reference) {
-        // Crisp Hollow Luminous Hexagon Ring for external Clippings / Reference material
-        const hr = sr * 1.15;
-        const pts: Array<{ x: number; y: number }> = [];
-        for (let k = 0; k < 6; k++) {
-          const ang = (Math.PI / 3) * k - Math.PI / 6;
-          pts.push({ x: sx + Math.cos(ang) * hr, y: sy + Math.sin(ang) * hr });
-        }
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x, pts[0].y);
-        for (let k = 1; k < 6; k++) ctx.lineTo(pts[k].x, pts[k].y);
-        ctx.closePath();
-        ctx.fillStyle = coreBg;
-        ctx.fill();
-        ctx.fillStyle = rgbaCss(baseRgb, isDarkTheme ? 0.16 : 0.11);
-        ctx.fill();
-        ctx.strokeStyle = isFocused || (this.searchQuery && isMatch)
-          ? textColor
-          : node.clusterColor;
-        ctx.lineWidth = isFocused ? 2.0 : 1.5;
-        ctx.stroke();
-      } else if (node.kind === "cluster") {
-        // Crisp Luminous Medallion Ring (Obsidian Second Brain style)
-        // Delicate outer orbital ring for active/urgent clusters
-        if (!node.archived && sr >= 10) {
-          ctx.beginPath();
-          ctx.arc(sx, sy, sr + 4.5, 0, Math.PI * 2);
-          ctx.strokeStyle = rgbaCss(baseRgb, isFocused ? 0.45 : 0.2);
-          ctx.lineWidth = 0.9;
-          ctx.stroke();
-        }
+      const meshScale = node.kind === "cluster" ? node.radius * 1.12 : node.radius * 1.24;
+      const localSpinY = hashSeed(node.id) * Math.PI * 2;
+      const isHighlightedNode = isFocused || (this.searchQuery && isMatch);
 
-        // Translucent tinted core
-        ctx.beginPath();
-        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
-        ctx.fillStyle = coreBg;
-        ctx.fill();
-        ctx.fillStyle = rgbaCss(baseRgb, isDarkTheme ? 0.18 : 0.12);
-        ctx.fill();
-
-        // Crisp luminous outer ring
-        ctx.strokeStyle = isFocused || (this.searchQuery && isMatch)
+      drawPolyhedron3D({
+        ctx,
+        mesh,
+        centerWorld: node.pos,
+        radius: meshScale,
+        localSpinY,
+        yaw: this.yaw,
+        pitch: this.pitch,
+        camTarget: this.camTarget,
+        cx,
+        cy,
+        fov,
+        distance: this.distance,
+        baseRgb,
+        fillAlpha: node.archived ? 0.42 : node.reference ? 0.72 : 0.9,
+        strokeColor: isHighlightedNode
           ? textColor
-          : node.clusterColor;
-        ctx.lineWidth = isFocused ? 2.5 : 1.9;
-        ctx.stroke();
-
-        // Minimalist geometric inner core emblem when medallion is large enough
-        if (sr >= 13) {
-          const ir = Math.min(6.5, sr * 0.34);
-          ctx.beginPath();
-          ctx.moveTo(sx, sy - ir);
-          ctx.lineTo(sx + ir, sy);
-          ctx.lineTo(sx, sy + ir);
-          ctx.lineTo(sx - ir, sy);
-          ctx.closePath();
-          ctx.strokeStyle = rgbaCss(baseRgb, 0.78);
-          ctx.lineWidth = 1.25;
-          ctx.stroke();
-        }
-      } else {
-        // Own Notes: Crisp Luminous Hollow Micro-Ring
-        ctx.beginPath();
-        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
-        ctx.fillStyle = coreBg;
-        ctx.fill();
-        ctx.fillStyle = rgbaCss(baseRgb, isDarkTheme ? 0.24 : 0.16);
-        ctx.fill();
-        ctx.strokeStyle = isFocused || (this.searchQuery && isMatch)
-          ? textColor
-          : node.clusterColor;
-        ctx.lineWidth = isFocused ? 2.2 : 1.6;
-        ctx.stroke();
-      }
+          : rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.48), node.archived ? 0.35 : 0.72),
+        strokeWidth: isHighlightedNode ? 1.45 : node.kind === "cluster" ? 0.9 : 0.75,
+      });
 
       // Crisp open-task badge dot on medallion/note rim
       if (
@@ -2238,13 +2183,31 @@ export class Brain2GraphView extends ItemView {
     const note = this.plugin.data.notes[node.path];
 
     const header = el.createDiv({ cls: "brain2-inspector-header" });
-    header.createDiv({
+    const headLeft = header.createDiv({ cls: "brain2-focus-header-right" });
+    if (this.selectionHistory.length > 0) {
+      const backBtn = headLeft.createEl("button", {
+        cls: "brain2-mini-btn",
+        text: "← Zurück",
+      });
+      backBtn.title = "Zum vorherigen Knoten zurückspringen";
+      backBtn.addEventListener("click", () => {
+        const prevId = this.selectionHistory.pop() ?? null;
+        this.selectedId = prevId;
+        const prevNode = prevId ? this.simNodes.find((n) => n.id === prevId) : null;
+        if (prevNode) {
+          this.flyTo(prevNode.pos, 260);
+        }
+        this.renderInspector();
+      });
+    }
+    headLeft.createDiv({
       cls: "brain2-inspector-cluster",
       text: node.project || (cluster ? cluster.name : "Ohne Cluster"),
     });
     const closeBtn = header.createEl("button", { cls: "brain2-close-btn", text: "×" });
     closeBtn.addEventListener("click", () => {
       this.selectedId = null;
+      this.selectionHistory = [];
       this.renderInspector();
     });
 
@@ -2336,6 +2299,10 @@ export class Brain2GraphView extends ItemView {
         });
         linkBtn.title = e.reason;
         linkBtn.addEventListener("click", () => {
+          if (this.selectedId && this.selectedId !== other.id) {
+            this.selectionHistory.push(this.selectedId);
+            if (this.selectionHistory.length > 25) this.selectionHistory.shift();
+          }
           this.selectedId = other.id;
           this.flyTo(other.pos, 260);
           this.renderInspector();
@@ -2681,11 +2648,28 @@ export class Brain2GraphView extends ItemView {
       synthBtn.setText("Erstelle Synthese…");
       try {
         await this.plugin.runWeeklySynthesis(true);
+        requestAnimationFrame(() => {
+          this.todayViewEl
+            ?.querySelector(".brain2-synth-card")
+            ?.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
       } finally {
         synthBtn.disabled = false;
         synthBtn.setText("Wochen-Synthese erstellen");
       }
     });
+
+    if (this.plugin.data.lastSynthesis?.markdown) {
+      const jumpSynthBtn = headActions.createEl("button", {
+        cls: "brain2-btn",
+        text: "Zur Synthese ↓",
+      });
+      jumpSynthBtn.addEventListener("click", () => {
+        this.todayViewEl
+          ?.querySelector(".brain2-synth-card")
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
 
     const openHeuteBtn = headActions.createEl("button", {
       cls: "brain2-btn",
@@ -2811,7 +2795,7 @@ export class Brain2GraphView extends ItemView {
     }
 
     // 2. Pattern & Weekly Synthesis Section
-    const synthSec = wrap.createDiv({ cls: "brain2-today-card" });
+    const synthSec = wrap.createDiv({ cls: "brain2-today-card brain2-synth-card" });
     const synthHeader = synthSec.createDiv({ cls: "brain2-today-card-head" });
     synthHeader.createEl("h3", {
       cls: "brain2-today-section-title",
@@ -2826,7 +2810,16 @@ export class Brain2GraphView extends ItemView {
         hour: "2-digit",
         minute: "2-digit",
       });
-      synthHeader.createSpan({ cls: "brain2-focus-count", text: `Stand ${genDate}` });
+      const synthMeta = synthHeader.createDiv({ cls: "brain2-focus-header-right" });
+      synthMeta.createSpan({ cls: "brain2-focus-count", text: `Stand ${genDate}` });
+      const openSynthBtn = synthMeta.createEl("button", {
+        cls: "brain2-mini-btn",
+        text: "Synthese.md öffnen",
+      });
+      openSynthBtn.addEventListener("click", async () => {
+        const brainDir = this.plugin.data.settings.brainFolder.replace(/\/+$/, "");
+        await this.app.workspace.openLinkText(`${brainDir}/Synthese.md`, "", false);
+      });
 
       const bodyEl = synthSec.createDiv({ cls: "brain2-synth-body" });
       for (const line of lastSynth.markdown.split(/\r?\n/)) {

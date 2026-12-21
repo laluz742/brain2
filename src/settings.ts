@@ -116,6 +116,24 @@ export class Brain2SettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Projekt-Tags (ohne Präfix)")
+      .setDesc(
+        "Kommagetrennte Tag-Namen, die ohne Präfix automatisch als Projekt erkannt werden (z. B. Vevin, ZWP, Operon → #Vevin reicht überall in Notiz oder Aufgabe)."
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("Vevin, ZWP, Operon")
+          .setValue((this.plugin.data.settings.projectTags ?? []).join(", "))
+          .onChange(async (value) => {
+            this.plugin.data.settings.projectTags = value
+              .split(",")
+              .map((s) => s.replace(/^#/, "").trim())
+              .filter(Boolean);
+            await this.plugin.saveBrainData();
+          })
+      );
+
+    new Setting(containerEl)
       .setName("Ansicht & Verbindung")
       .setDesc("Öffnet den 3D-Graph direkt (falls deine linke Obsidian-Leiste ausgeblendet ist) oder prüft deinen API-Key.")
       .addButton((btn) =>

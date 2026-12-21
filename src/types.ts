@@ -94,6 +94,7 @@ export interface BrainSettings {
   quietDelaySeconds: number;
   similarityThreshold: number;
   maxRelatedPerNote: number;
+  projectTags: string[];
 }
 
 export interface SavedAssociation {
@@ -131,6 +132,7 @@ export const DEFAULT_SETTINGS: BrainSettings = {
   quietDelaySeconds: 20,
   similarityThreshold: 0.62,
   maxRelatedPerNote: 5,
+  projectTags: [],
 };
 
 export interface HttpRequest {

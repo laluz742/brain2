@@ -68,14 +68,78 @@ export function formatPriorityLabel(p: TaskPriority | undefined): string {
 }
 
 /**
- * Extracts frontmatter `project:` (or `projekt:`) if present.
+ * Matches a tag against the user's configured prefix-free project tags (case-insensitive),
+ * returning the canonical project name.
  */
-export function extractFrontmatterProject(markdown: string): string | null {
+export function matchConfiguredProjectTag(
+  rawTag: string,
+  projectTags: string[] = []
+): string | null {
+  const clean = rawTag.replace(/^#/, "").trim().toLowerCase();
+  if (!clean || projectTags.length === 0) return null;
+  for (const pt of projectTags) {
+    const trimmed = pt.replace(/^#/, "").trim();
+    if (trimmed && trimmed.toLowerCase() === clean) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts project from:
+ * 1. YAML frontmatter `project:` / `projekt:`
+ * 2. Note-level `#projekt/Name` / `#project/Name` / `#p/Name`
+ * 3. Any note tag (frontmatter `tags:` or inline `#Tag`) matching user's configured `projectTags`
+ */
+export function extractFrontmatterProject(
+  markdown: string,
+  projectTags: string[] = []
+): string | null {
   const fm = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (!fm) return null;
-  const match = fm[1].match(/^(?:project|projekt)\s*:\s*(.+)$/im);
-  if (!match) return null;
-  return match[1].trim().replace(/^["']|["']$/g, "") || null;
+  if (fm) {
+    const match = fm[1].match(/^(?:project|projekt)\s*:\s*(.+)$/im);
+    if (match) {
+      const val = match[1].trim().replace(/^["']|["']$/g, "");
+      if (val) return val;
+    }
+    if (projectTags.length > 0) {
+      const inlineTags = fm[1].match(/^tags\s*:\s*\[([^\]]+)\]/im);
+      if (inlineTags) {
+        for (const item of inlineTags[1].split(",")) {
+          const hit = matchConfiguredProjectTag(item.replace(/^["'\s]+|["'\s]+$/g, ""), projectTags);
+          if (hit) return hit;
+        }
+      }
+      const listTags = fm[1].match(/^tags\s*:\s*\r?\n((?:\s*-\s*.+\r?\n?)+)/im);
+      if (listTags) {
+        for (const line of listTags[1].split(/\r?\n/)) {
+          const m = line.match(/^\s*-\s*(.+)$/);
+          if (!m) continue;
+          const hit = matchConfiguredProjectTag(m[1].replace(/^["'\s]+|["'\s]+$/g, ""), projectTags);
+          if (hit) return hit;
+        }
+      }
+    }
+  }
+
+  // Note-level #projekt/Name tag
+  const body = fm ? markdown.slice(fm[0].length) : markdown;
+  const noteProjTag = body.match(/(?:^|\s)#(?:projekt|project|p)\/([a-zA-ZäöüÄÖÜß0-9_-]+)/i);
+  if (noteProjTag) {
+    return noteProjTag[1].trim();
+  }
+
+  // Note-level prefix-free configured project tag (e.g. #Vevin, #ZWP)
+  if (projectTags.length > 0) {
+    const allInline = body.matchAll(/(?:^|\s)#([a-zA-ZäöüÄÖÜß0-9_/-]+)/g);
+    for (const m of allInline) {
+      const hit = matchConfiguredProjectTag(m[1], projectTags);
+      if (hit) return hit;
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -93,13 +157,17 @@ export function inferProjectFromPath(path: string): string | null {
  * Deterministically parses Markdown tasks (`- [ ] ...` / `- [x] ...`) with:
  * - explicit priority (`⏫`, `🔺`, `prio:hoch`, `#high`, `#p1`, `!1`, `🔼`/`prio:mittel`, `🔽`/`prio:niedrig`/`#low`/`#p3`)
  * - `#tags` for topics
- * - project via `projekt:Name` / `project:Name`, `#projekt/Name` / `#p/Name`, frontmatter, or folder
+ * - project via configured prefix-free `#ProjectTag`, `projekt:Name`, `#projekt/Name`, frontmatter, or folder
  * - due date via `📅 YYYY-MM-DD`, `@YYYY-MM-DD`, `due:YYYY-MM-DD`, or bare `YYYY-MM-DD`
  */
-export function parseMarkdownTasks(markdown: string, notePath: string): ExtractedTask[] {
+export function parseMarkdownTasks(
+  markdown: string,
+  notePath: string,
+  projectTags: string[] = []
+): ExtractedTask[] {
   const lines = markdown.split(/\r?\n/);
   const defaultProject =
-    extractFrontmatterProject(markdown) ?? inferProjectFromPath(notePath);
+    extractFrontmatterProject(markdown, projectTags) ?? inferProjectFromPath(notePath);
 
   const tasks: ExtractedTask[] = [];
   let inFrontmatter = false;
@@ -159,7 +227,7 @@ export function parseMarkdownTasks(markdown: string, notePath: string): Extracte
       body = body.replace(explicitProjMatch[0], " ");
     }
 
-    // 4. Extract #tags (and priority tags like #high/#p1/#low/#p3)
+    // 4. Extract #tags (configured project tags, #projekt/Name, priority tags, and topic tags)
     const tags: string[] = [];
     const tagMatches = Array.from(body.matchAll(/(?:^|\s)#([a-zA-ZäöüÄÖÜß0-9_/-]+)/g));
     for (const tm of tagMatches) {
@@ -169,6 +237,13 @@ export function parseMarkdownTasks(markdown: string, notePath: string): Extracte
       const projTag = rawTag.match(/^(?:projekt|project|p)\/(.+)$/i);
       if (projTag) {
         project = projTag[1].trim();
+        body = body.replace(tm[0], " ");
+        continue;
+      }
+
+      const matchedProj = matchConfiguredProjectTag(rawTag, projectTags);
+      if (matchedProj) {
+        project = matchedProj;
         body = body.replace(tm[0], " ");
         continue;
       }

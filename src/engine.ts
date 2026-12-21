@@ -409,9 +409,12 @@ export class BrainEngine {
       mimeType,
     });
 
-    const parsedTasks = markdownText ? parseMarkdownTasks(markdownText, file.path) : [];
+    const projectTags = this.data.settings.projectTags ?? [];
+    const parsedTasks = markdownText
+      ? parseMarkdownTasks(markdownText, file.path, projectTags)
+      : [];
     const fallbackProject =
-      (markdownText ? extractFrontmatterProject(markdownText) : null) ??
+      (markdownText ? extractFrontmatterProject(markdownText, projectTags) : null) ??
       inferProjectFromPath(file.path);
     const mergedTasks = mergeTasks(parsedTasks, extraction.tasks, fallbackProject);
 
