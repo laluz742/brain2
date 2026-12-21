@@ -461,38 +461,49 @@ const TOOLS = [
   },
 ];
 
+const MCP_INSTRUCTIONS =
+  "Persönliches brain² Second Brain (Obsidian). Rufe vor dem Speichern immer zuerst brain2_rules auf (Ordnerstruktur: Arbeit unter ZWP/, Sport unter _wkt/, precise/, Privat; Aufgaben-Syntax). Nutze brain2_briefing für Tagesüberblick & Prioritäten, brain2_search zum Finden bestehender Notizen für [[Links]], und brain2_capture zum strukturierten Speichern neuer Erkenntnisse/Aufgaben.";
+
+const TOOLS_WITH_HINTS = TOOLS.map((t) => ({
+  ...t,
+  annotations: {
+    readOnlyHint:
+      t.name === "brain2_rules" ||
+      t.name === "brain2_briefing" ||
+      t.name === "brain2_search",
+  },
+}));
+
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
 
-function handleRequest(req) {
-  const { id, method, params } = req;
+function processMcpRequest(req) {
+  const { id, method, params } = req || {};
 
   if (method === "initialize") {
-    send({
+    return {
       jsonrpc: "2.0",
       id,
       result: {
-        protocolVersion: params?.protocolVersion || "2024-11-05",
+        protocolVersion: params?.protocolVersion || "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "brain2-mcp", version: "0.9.1" },
+        serverInfo: { name: "brain2-mcp", version: "0.9.19" },
+        instructions: MCP_INSTRUCTIONS,
       },
-    });
-    return;
+    };
   }
 
-  if (method === "notifications/initialized") {
-    return;
+  if (method === "notifications/initialized" || method === "notifications/cancelled") {
+    return null;
   }
 
   if (method === "ping") {
-    send({ jsonrpc: "2.0", id, result: {} });
-    return;
+    return { jsonrpc: "2.0", id, result: {} };
   }
 
   if (method === "tools/list") {
-    send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
-    return;
+    return { jsonrpc: "2.0", id, result: { tools: TOOLS_WITH_HINTS } };
   }
 
   if (method === "tools/call") {
@@ -507,41 +518,51 @@ function handleRequest(req) {
       else if (name === "brain2_complete_task") text = handleCompleteTask(args);
       else throw new Error(`Unbekanntes Tool: ${name}`);
 
-      send({
+      return {
         jsonrpc: "2.0",
         id,
         result: { content: [{ type: "text", text }] },
-      });
+      };
     } catch (err) {
-      send({
+      return {
         jsonrpc: "2.0",
         id,
         result: {
           isError: true,
           content: [{ type: "text", text: `Fehler: ${err?.message || String(err)}` }],
         },
-      });
+      };
     }
-    return;
   }
 
   if (id !== undefined) {
-    send({
+    return {
       jsonrpc: "2.0",
       id,
       error: { code: -32601, message: `Method not found: ${method}` },
-    });
+    };
   }
+  return null;
+}
+
+function handleRequest(req) {
+  const res = processMcpRequest(req);
+  if (res) send(res);
+}
+
+function timingSafeEqualsStr(a, b) {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(String(a), "utf8");
+  const bufB = Buffer.from(String(b), "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 function verifyBearerToken(authHeader, expectedToken) {
   if (!authHeader || !expectedToken) return false;
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
   if (!match) return false;
-  const provided = Buffer.from(match[1].trim(), "utf8");
-  const expected = Buffer.from(expectedToken, "utf8");
-  if (provided.length !== expected.length) return false;
-  return crypto.timingSafeEqual(provided, expected);
+  return timingSafeEqualsStr(match[1].trim(), expectedToken);
 }
 
 function readJsonBody(req, maxBytes = 1024 * 1024) {
@@ -572,12 +593,13 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
   });
 }
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
     "Cache-Control": "no-store",
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -596,9 +618,82 @@ function startHttpServer() {
     const pathname = urlObj.pathname.replace(/\/+$/, "") || "/";
     const method = (req.method || "GET").toUpperCase();
 
+    // CORS preflight support for web MCP clients
+    if (method === "OPTIONS") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Mcp-Session-Id",
+      });
+      res.end();
+      return;
+    }
+
     if (method === "GET" && pathname === "/health") {
       sendJson(res, 200, { ok: true, service: "brain2-remote" });
       return;
+    }
+
+    // Streamable HTTP MCP endpoint: /mcp (Bearer auth) OR /mcp/<SECRET_TOKEN> (capability URL for ChatGPT Plugins)
+    const isPlainMcp = pathname === "/mcp";
+    const isTokenMcp = pathname.startsWith("/mcp/");
+    if (isPlainMcp || isTokenMcp) {
+      const pathToken = isTokenMcp ? decodeURIComponent(pathname.slice(5)) : "";
+      const authorized = isTokenMcp
+        ? timingSafeEqualsStr(pathToken, CONFIG.apiToken)
+        : verifyBearerToken(req.headers.authorization, CONFIG.apiToken);
+
+      if (!authorized) {
+        sendJson(res, 401, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32001, message: "Unauthorized: gültiger Token erforderlich." },
+        });
+        return;
+      }
+
+      if (method === "GET") {
+        res.writeHead(405, { Allow: "POST, DELETE" });
+        res.end();
+        return;
+      }
+
+      if (method === "DELETE") {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+
+      if (method === "POST") {
+        try {
+          const payload = await readJsonBody(req);
+          if (Array.isArray(payload)) {
+            const responses = payload.map((item) => processMcpRequest(item)).filter(Boolean);
+            if (responses.length === 0) {
+              res.writeHead(202);
+              res.end();
+              return;
+            }
+            sendJson(res, 200, responses);
+            return;
+          }
+          const response = processMcpRequest(payload);
+          if (!response) {
+            res.writeHead(202);
+            res.end();
+            return;
+          }
+          sendJson(res, 200, response);
+          return;
+        } catch (err) {
+          sendJson(res, 400, {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32700, message: err?.message || String(err) },
+          });
+          return;
+        }
+      }
     }
 
     if (!verifyBearerToken(req.headers.authorization, CONFIG.apiToken)) {
@@ -646,7 +741,7 @@ function startHttpServer() {
 
   server.listen(CONFIG.port, CONFIG.host, () => {
     console.log(
-      `brain² Remote-GPT Server läuft auf http://${CONFIG.host}:${CONFIG.port} (Vault: ${CONFIG.vaultPath})`
+      `brain² Remote MCP & GPT Server läuft auf http://${CONFIG.host}:${CONFIG.port} (Vault: ${CONFIG.vaultPath})`
     );
   });
 }
