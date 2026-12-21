@@ -19,7 +19,7 @@ import { handleAlexaRequest, startNightlyShoppingCleanup } from "./alexa.mjs";
 
 function parseArgs(argv) {
   let vaultPath = process.env.BRAIN2_VAULT_PATH || "";
-  let brainFolder = process.env.BRAIN2_BRAIN_FOLDER || "_brain";
+  let brainFolder = process.env.BRAIN2_BRAIN_FOLDER || "";
   let inboxFolder = process.env.BRAIN2_INBOX_FOLDER || "";
   let httpMode = process.env.BRAIN2_HTTP === "1" || process.env.BRAIN2_HTTP === "true";
   let host = process.env.BRAIN2_HOST || "127.0.0.1";
@@ -71,6 +71,36 @@ function getActiveInboxFolder() {
   return "@inbox";
 }
 
+function getActiveBrainFolder(brainData = null) {
+  if (CONFIG.brainFolder) return CONFIG.brainFolder;
+  const data = brainData ?? loadBrainIndex();
+  const fromSettings = data?.settings?.brainFolder;
+  if (typeof fromSettings === "string" && fromSettings.trim()) {
+    return fromSettings.replace(/^\/+|\/+$/g, "").trim();
+  }
+  // Auto-detect configured brain folder in vault (e.g. if .obsidian/plugins/brain2/data.json is not synced)
+  if (CONFIG.vaultPath && fs.existsSync(CONFIG.vaultPath)) {
+    try {
+      const entries = fs.readdirSync(CONFIG.vaultPath, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+        const dirPath = path.join(CONFIG.vaultPath, entry.name);
+        if (
+          fs.existsSync(path.join(dirPath, "AGENT_RULES.md")) ||
+          fs.existsSync(path.join(dirPath, "Heute.md")) ||
+          fs.existsSync(path.join(dirPath, "Synthese_Arbeit.md")) ||
+          fs.existsSync(path.join(dirPath, "Synthese.md"))
+        ) {
+          return entry.name;
+        }
+      }
+    } catch {
+      // ignore read errors
+    }
+  }
+  return "_brain";
+}
+
 function ensureVaultConfigured() {
   if (!CONFIG.vaultPath) {
     throw new Error(
@@ -120,7 +150,8 @@ function todayIso() {
   return `${y}-${m}-${day}`;
 }
 
-function walkMarkdownFiles(dir, baseDir, out = []) {
+function walkMarkdownFiles(dir, baseDir, out = [], brainFolder = null) {
+  const activeBrain = brainFolder ?? getActiveBrainFolder();
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -132,8 +163,8 @@ function walkMarkdownFiles(dir, baseDir, out = []) {
     const full = path.join(dir, entry.name);
     const rel = path.relative(baseDir, full).replace(/\\/g, "/");
     if (entry.isDirectory()) {
-      if (rel === CONFIG.brainFolder) continue;
-      walkMarkdownFiles(full, baseDir, out);
+      if (rel === activeBrain) continue;
+      walkMarkdownFiles(full, baseDir, out, activeBrain);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
       out.push({ full, rel });
     }
@@ -159,22 +190,23 @@ function loadBrainIndex() {
 
 function handleBriefing(args) {
   ensureVaultConfigured();
+  const brainFolder = getActiveBrainFolder();
   const includeSynthesis = args?.include_synthesis !== false;
   const domain =
     args?.domain === "work" || args?.domain === "personal" ? args.domain : "all";
   const parts = [];
 
   const heute =
-    readTextIfExists("_Today.md") ?? readTextIfExists(`${CONFIG.brainFolder}/Heute.md`);
+    readTextIfExists("_Today.md") ?? readTextIfExists(`${brainFolder}/Heute.md`);
   if (heute) parts.push(heute.trim());
 
-  const fokus = readTextIfExists(`${CONFIG.brainFolder}/Fokus.md`);
+  const fokus = readTextIfExists(`${brainFolder}/Fokus.md`);
   if (fokus && !heute) parts.push(fokus.trim());
 
   if (includeSynthesis) {
-    const synthWork = readTextIfExists(`${CONFIG.brainFolder}/Synthese_Arbeit.md`);
-    const synthPriv = readTextIfExists(`${CONFIG.brainFolder}/Synthese_Privat.md`);
-    const synthAll = readTextIfExists(`${CONFIG.brainFolder}/Synthese.md`);
+    const synthWork = readTextIfExists(`${brainFolder}/Synthese_Arbeit.md`);
+    const synthPriv = readTextIfExists(`${brainFolder}/Synthese_Privat.md`);
+    const synthAll = readTextIfExists(`${brainFolder}/Synthese.md`);
 
     if (domain === "work") {
       if (synthWork) parts.push("---\n\n" + synthWork.trim());
@@ -190,7 +222,7 @@ function handleBriefing(args) {
   }
 
   if (parts.length === 0) {
-    return "Noch kein _Today.md oder _brain/Heute.md vorhanden. Öffne brain² in Obsidian und klicke einmal auf 'Aktualisieren'.";
+    return `Noch kein _Today.md oder ${brainFolder}/Heute.md vorhanden. Öffne brain² in Obsidian und klicke einmal auf 'Aktualisieren'.`;
   }
   return parts.join("\n\n");
 }
@@ -219,11 +251,12 @@ function handleReadNote(args) {
 
 function handleRules() {
   ensureVaultConfigured();
-  const rules = readTextIfExists(`${CONFIG.brainFolder}/AGENT_RULES.md`);
+  const brainFolder = getActiveBrainFolder();
+  const rules = readTextIfExists(`${brainFolder}/AGENT_RULES.md`);
   if (rules) return rules;
   return [
     "# Brain2 Agent Rules (Fallback)",
-    `- Lege neue Notizen in \`${CONFIG.inboxFolder}/YYYY-MM-DD Titel.md\` ab.`,
+    `- Lege neue Notizen in \`${getActiveInboxFolder()}/YYYY-MM-DD Titel.md\` ab.`,
     "- Aufgaben-Format: `- [ ] Text #tag prio:hoch projekt:Name 📅 YYYY-MM-DD`",
     "- Bestehende Notizen nicht überschreiben.",
   ].join("\n");
@@ -233,9 +266,7 @@ function matchesDomainForMcp(relPath, domain, brainData) {
   if (domain === "all") return true;
   const lower = relPath.replace(/^\/+/, "").toLowerCase();
   if (lower === "clippings" || lower.startsWith("clippings/")) return false;
-  const brainDir = (brainData?.settings?.brainFolder || CONFIG.brainFolder || "_brain")
-    .replace(/^\/+|\/+$/g, "")
-    .toLowerCase();
+  const brainDir = getActiveBrainFolder(brainData).toLowerCase();
   if (lower === brainDir || lower.startsWith(`${brainDir}/`)) return false;
 
   const isPrecise = lower === "precise" || lower.startsWith("precise/");
@@ -537,7 +568,7 @@ function assertUserNotePath(relPath, label = "Pfad") {
   const clean = String(relPath || "").replace(/^\/+/, "").replace(/\\/g, "/").trim();
   if (!clean) throw new Error(`${label} darf nicht leer sein.`);
   const lower = clean.toLowerCase();
-  const brainLower = CONFIG.brainFolder.toLowerCase();
+  const brainLower = getActiveBrainFolder().toLowerCase();
   if (
     lower.startsWith(".obsidian/") ||
     lower === ".obsidian" ||
@@ -1146,11 +1177,7 @@ function startHttpServer() {
     if (method === "POST" && pathname === "/alexa") {
       try {
         const body = await readJsonBody(req);
-        const brainData = loadBrainIndex();
-        const activeBrainFolder =
-          brainData?.settings?.brainFolder?.replace(/^\/+|\/+$/g, "").trim() ||
-          CONFIG.brainFolder ||
-          "_brain";
+        const activeBrainFolder = getActiveBrainFolder();
         const result = await handleAlexaRequest(body, {
           vaultPath: CONFIG.vaultPath,
           brainFolder: activeBrainFolder,
