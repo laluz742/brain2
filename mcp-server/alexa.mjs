@@ -27,7 +27,7 @@ Hier steuerst du, welche erkannte Alexa-Stimme worauf zugreifen darf.
 Sage einfach: „Alexa, frag Wichtel, wer ich bin“ — die erkannte Stimm-ID erscheint dann unten unter „Zuletzt gesehene Stimm-IDs“ zum einfachen Kopieren.
 
 ## Stimmen
-- ich:
+- owner:
 - familie:
 
 ## Rechte
@@ -35,9 +35,9 @@ Sage einfach: „Alexa, frag Wichtel, wer ich bin“ — die erkannte Stimm-ID e
 - watchlist: familie
 - rezepte: familie
 - notizen: familie
-- suche: ich
-- briefing: ich
-- arbeit: ich
+- suche: owner
+- briefing: owner
+- arbeit: owner
 
 ## Zuletzt gesehene Stimm-IDs
 `;
@@ -76,27 +76,37 @@ function buildAlexaResponse(speechText, opts = {}) {
 }
 
 /**
- * Parses `Alexa_Rechte.md` for voice IDs (`ich`, `familie`) and capability rules (`jeder`, `familie`, `ich`).
+ * Parses `<brainFolder>/Alexa_Rechte.md` for voice IDs (`owner`, `familie`) and capability rules (`jeder`, `familie`, `owner`).
+ * Automatically migrates an existing root `Alexa_Rechte.md` into `<brainFolder>/Alexa_Rechte.md`.
  */
-export function loadAlexaPermissions(vaultPath) {
-  const rightsPath = path.join(vaultPath, DEFAULT_RIGHTS_FILE);
+export function loadAlexaPermissions(vaultPath, brainFolder = "_brain") {
+  const cleanBrain = String(brainFolder || "_brain").replace(/^\/+|\/+$/g, "").trim() || "_brain";
+  const brainDir = path.join(vaultPath, cleanBrain);
+  const rightsPath = path.join(brainDir, DEFAULT_RIGHTS_FILE);
+  const legacyRootPath = path.join(vaultPath, DEFAULT_RIGHTS_FILE);
+
   if (!fs.existsSync(rightsPath)) {
     try {
-      fs.writeFileSync(rightsPath, DEFAULT_RIGHTS_TEMPLATE, "utf8");
+      fs.mkdirSync(brainDir, { recursive: true });
+      if (fs.existsSync(legacyRootPath)) {
+        fs.renameSync(legacyRootPath, rightsPath);
+      } else {
+        fs.writeFileSync(rightsPath, DEFAULT_RIGHTS_TEMPLATE, "utf8");
+      }
     } catch {
       // Ignore write error if read-only
     }
   }
 
-  const voices = { ich: new Set(), familie: new Set() };
+  const voices = { owner: new Set(), familie: new Set() };
   const rules = {
     einkaufszettel: "jeder",
     watchlist: "familie",
     rezepte: "familie",
     notizen: "familie",
-    suche: "ich",
-    briefing: "ich",
-    arbeit: "ich",
+    suche: "owner",
+    briefing: "owner",
+    arbeit: "owner",
   };
 
   if (!fs.existsSync(rightsPath)) {
@@ -127,15 +137,22 @@ export function loadAlexaPermissions(vaultPath) {
 
     if (section === "stimmen") {
       const ids = val.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
-      if (key === "ich" || key === "owner" || key === "admin") {
-        for (const id of ids) voices.ich.add(id);
+      if (key === "owner" || key === "ich" || key === "admin") {
+        for (const id of ids) voices.owner.add(id);
       } else {
         for (const id of ids) voices.familie.add(id);
       }
     } else if (section === "rechte") {
       const level = val.toLowerCase();
-      if (level === "jeder" || level === "alle" || level === "familie" || level === "ich" || level === "niemand") {
-        rules[key] = level === "alle" ? "jeder" : level;
+      if (
+        level === "jeder" ||
+        level === "alle" ||
+        level === "familie" ||
+        level === "owner" ||
+        level === "ich" ||
+        level === "niemand"
+      ) {
+        rules[key] = level === "alle" ? "jeder" : level === "ich" ? "owner" : level;
       }
     }
   }
@@ -145,17 +162,17 @@ export function loadAlexaPermissions(vaultPath) {
 
 export function resolveVoiceRole(personId, voices) {
   if (!personId) return "gast";
-  if (voices.ich.has(personId)) return "ich";
+  if (voices.owner.has(personId)) return "owner";
   if (voices.familie.has(personId)) return "familie";
   return "gast";
 }
 
 export function isRoleAllowed(role, capability, rules) {
-  const required = rules[capability] || "ich";
+  const required = rules[capability] || "owner";
   if (required === "niemand") return false;
   if (required === "jeder") return true;
-  if (required === "familie") return role === "ich" || role === "familie";
-  if (required === "ich") return role === "ich";
+  if (required === "familie") return role === "owner" || role === "familie";
+  if (required === "owner" || required === "ich") return role === "owner";
   return false;
 }
 
@@ -487,7 +504,10 @@ export async function handleAlexaRequest(body, deps) {
   const req = body?.request || {};
   const reqType = req.type || "";
   const personId = body?.context?.System?.person?.personId || "";
-  const { voices, rules, rightsPath } = loadAlexaPermissions(deps.vaultPath);
+  const { voices, rules, rightsPath } = loadAlexaPermissions(
+    deps.vaultPath,
+    deps.brainFolder || "_brain"
+  );
   const role = resolveVoiceRole(personId, voices);
 
   if (personId && role === "gast") {
@@ -500,7 +520,7 @@ export async function handleAlexaRequest(body, deps) {
 
   if (reqType === "LaunchRequest") {
     const greeting =
-      role === "ich"
+      role === "owner"
         ? "Hallo! Was soll ich mir merken, suchen oder auf den Einkaufszettel setzen?"
         : "Hallo! Was darf ich auf den Einkaufszettel setzen oder für dich nachsehen?";
     return {

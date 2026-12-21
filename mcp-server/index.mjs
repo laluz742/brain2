@@ -1146,8 +1146,14 @@ function startHttpServer() {
     if (method === "POST" && pathname === "/alexa") {
       try {
         const body = await readJsonBody(req);
+        const brainData = loadBrainIndex();
+        const activeBrainFolder =
+          brainData?.settings?.brainFolder?.replace(/^\/+|\/+$/g, "").trim() ||
+          CONFIG.brainFolder ||
+          "_brain";
         const result = await handleAlexaRequest(body, {
           vaultPath: CONFIG.vaultPath,
+          brainFolder: activeBrainFolder,
           loadBrainIndex,
           handleBriefing,
           handleSearch,
