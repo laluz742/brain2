@@ -149,6 +149,24 @@ export class Brain2SettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Private Lebensbereiche (warme Farben & runde Formen)")
+      .setDesc(
+        "Sport, Familie, Tochter, Liebe, Zuhause, Rezepte, Musik, Gitarre, Urlaub & Ziele werden automatisch erkannt. Hier kannst du eigene Begriffe/Tags ergänzen (kommagetrennt)."
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("z. B. Name der Tochter, Hund, Garten…")
+          .setValue((this.plugin.data.settings.personalTags ?? []).join(", "))
+          .onChange(async (value) => {
+            this.plugin.data.settings.personalTags = value
+              .split(",")
+              .map((s) => s.replace(/^#/, "").trim())
+              .filter(Boolean);
+            await this.plugin.saveBrainData();
+          })
+      );
+
+    new Setting(containerEl)
       .setName("Ansicht & Verbindung")
       .setDesc("Öffnet den 3D-Graph direkt (falls deine linke Obsidian-Leiste ausgeblendet ist) oder prüft deinen API-Key.")
       .addButton((btn) =>

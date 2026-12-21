@@ -97,6 +97,7 @@ export interface BrainSettings {
   similarityThreshold: number;
   maxRelatedPerNote: number;
   projectTags: string[];
+  personalTags: string[];
   myName: string;
 }
 
@@ -136,6 +137,7 @@ export const DEFAULT_SETTINGS: BrainSettings = {
   similarityThreshold: 0.62,
   maxRelatedPerNote: 5,
   projectTags: [],
+  personalTags: [],
   myName: "",
 };
 

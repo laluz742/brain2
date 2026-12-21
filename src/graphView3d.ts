@@ -3,6 +3,7 @@ import {
   drawPolyhedron3D,
   MESH_CLUSTER,
   MESH_NOTE,
+  MESH_ORGANIC_SPHERE,
   MESH_REFERENCE,
   MESH_TASK,
 } from "./geometry3d";
@@ -34,6 +35,7 @@ interface SimNode {
   tier: "urgent" | "active" | "dormant";
   archived?: boolean;
   reference?: boolean;
+  personal?: boolean;
   openTaskCount?: number;
   dueDate?: string | null;
   done?: boolean;
@@ -52,6 +54,7 @@ interface SimCluster {
   prominence: number;
   tier: ClusterInfo["tier"];
   archived?: boolean;
+  personal?: boolean;
   anchor: Vec3;
   noteCount: number;
   openTaskCount: number;
@@ -67,7 +70,7 @@ interface SimEdge {
 
 type RGB = [number, number, number];
 
-// Fokus-Farbskala: Tiefes Dunkelblau-Violett (wenig Fokus) -> Indigo -> Cyan -> Magenta (brandheißer Fokus)
+// Beruf / Technik Fokus-Farbskala: Tiefes Blau-Violett -> Indigo -> Cyan -> Magenta
 const FOCUS_STOPS: Array<{ t: number; rgb: RGB }> = [
   { t: 0.0, rgb: [45, 50, 104] },   // #2d3268 Tiefes Blau-Violett
   { t: 0.28, rgb: [88, 69, 184] },  // #5845b8 Ruhiges Indigo-Violett
@@ -76,7 +79,73 @@ const FOCUS_STOPS: Array<{ t: number; rgb: RGB }> = [
   { t: 1.0, rgb: [240, 56, 146] },  // #f03892 Brandheißes Magenta
 ];
 
+// Private Lebensbereiche: warm, freundlich, lebendig (Salbei -> Smaragd-Mint -> Sonnengold -> Apricot -> Korall-Rosé)
+const PERSONAL_STOPS: Array<{ t: number; rgb: RGB }> = [
+  { t: 0.0, rgb: [79, 107, 94] },   // #4f6b5e Warmes Salbei
+  { t: 0.28, rgb: [46, 184, 138] }, // #2eb88a Lebendiges Mint-Smaragd
+  { t: 0.56, rgb: [245, 166, 35] }, // #f5a623 Warmes Sonnengold
+  { t: 0.78, rgb: [249, 115, 73] }, // #f97349 Freundliches Apricot-Korall
+  { t: 1.0, rgb: [251, 90, 125] },  // #fb5a7d Warmes Korall-Rosé
+];
+
+const BUILTIN_PERSONAL_KEYWORDS = [
+  "privat",
+  "familie",
+  "tochter",
+  "liebe",
+  "beziehung",
+  "partner",
+  "sport",
+  "training",
+  "workout",
+  "fitness",
+  "zyklus",
+  "kraft",
+  "laufen",
+  "zuhause",
+  "haus",
+  "wohnung",
+  "garten",
+  "rezept",
+  "rezepte",
+  "kochen",
+  "musik",
+  "gitarre",
+  "song",
+  "urlaub",
+  "reise",
+  "reisen",
+  "ziele",
+  "leben",
+  "gesundheit",
+  "freunde",
+  "hobby",
+  "geschenk",
+  "buch",
+  "bücher",
+];
+
+function isPersonalDomain(
+  pathOrTitle: string,
+  tags: string[] = [],
+  extraPersonalTags: string[] = []
+): boolean {
+  const lowerText = pathOrTitle.toLowerCase();
+  const lowerTags = tags.map((t) => t.toLowerCase());
+  const allKeywords = [
+    ...BUILTIN_PERSONAL_KEYWORDS,
+    ...extraPersonalTags.map((t) => t.replace(/^#/, "").trim().toLowerCase()).filter(Boolean),
+  ];
+
+  for (const kw of allKeywords) {
+    if (lowerTags.some((t) => t === kw || t.startsWith(`${kw}/`))) return true;
+    if (lowerText.includes(kw)) return true;
+  }
+  return false;
+}
+
 const ARCHIVED_RGB: RGB = [58, 64, 96]; // #3a4060 sanft verblasstes Nacht-Indigo
+const ARCHIVED_PERSONAL_RGB: RGB = [82, 76, 84]; // sanft warmes Grau-Pflaume
 const TASK_URGENT_COLOR = "#f03892";
 const TASK_OPEN_COLOR = "#22c5dc";
 const ARCHIVED_COLOR = "#3a4060";
@@ -112,18 +181,19 @@ function rgbaCss([r, g, b]: RGB, alpha: number): string {
   return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${alpha})`;
 }
 
-function focusTemperatureColor(score: number, archived?: boolean): string {
-  if (archived) return rgbToHex(ARCHIVED_RGB);
+function focusTemperatureColor(score: number, archived?: boolean, personal?: boolean): string {
+  if (archived) return rgbToHex(personal ? ARCHIVED_PERSONAL_RGB : ARCHIVED_RGB);
+  const stops = personal ? PERSONAL_STOPS : FOCUS_STOPS;
   const t = Math.max(0, Math.min(1, score));
-  for (let i = 0; i < FOCUS_STOPS.length - 1; i++) {
-    const a = FOCUS_STOPS[i];
-    const b = FOCUS_STOPS[i + 1];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
     if (t >= a.t && t <= b.t) {
       const localT = (t - a.t) / Math.max(0.0001, b.t - a.t);
       return rgbToHex(mixRgb(a.rgb, b.rgb, localT));
     }
   }
-  return rgbToHex(FOCUS_STOPS[FOCUS_STOPS.length - 1].rgb);
+  return rgbToHex(stops[stops.length - 1].rgb);
 }
 
 function hashSeed(str: string): number {
@@ -715,15 +785,28 @@ export class Brain2GraphView extends ItemView {
         (activeNoteCountByCluster.get(c.id) ?? 0) > 0
     );
 
+    const extraPersonal = this.plugin.data.settings.personalTags ?? [];
     const totalC = Math.max(1, visibleClusters.length);
     visibleClusters.forEach((c, idx) => {
       const isClusterArchived =
         this.plugin.isProjectArchived(c.name) || (activeNoteCountByCluster.get(c.id) ?? 0) === 0;
       const openCount = openTasksByCluster.get(c.id) ?? 0;
+
+      let personalNoteCount = 0;
+      for (const p of c.notePaths) {
+        const n = notesByPath.get(p);
+        if (n && isPersonalDomain(`${n.path} ${n.title}`, n.tags ?? [], extraPersonal)) {
+          personalNoteCount++;
+        }
+      }
+      const isClusterPersonal =
+        isPersonalDomain(`${c.name} ${c.summary}`, [], extraPersonal) ||
+        (c.notePaths.length > 0 && personalNoteCount >= Math.ceil(c.notePaths.length * 0.5));
+
       const focusScore = isClusterArchived
         ? 0.05
         : Math.min(1, c.prominence + (openCount > 0 ? 0.14 : 0));
-      const color = focusTemperatureColor(focusScore, isClusterArchived);
+      const color = focusTemperatureColor(focusScore, isClusterArchived, isClusterPersonal);
       clusterColorById.set(c.id, color);
 
       const phi = Math.acos(1 - (2 * (idx + 0.5)) / totalC);
@@ -756,6 +839,7 @@ export class Brain2GraphView extends ItemView {
         prominence: focusScore,
         tier: isClusterArchived ? "dormant" : c.tier,
         archived: isClusterArchived,
+        personal: isClusterPersonal,
         anchor,
         noteCount: shownNoteCount,
         openTaskCount: openCount,
@@ -1043,6 +1127,7 @@ export class Brain2GraphView extends ItemView {
           prominence: sc.prominence,
           tier: sc.tier,
           archived: sc.archived,
+          personal: sc.personal,
           openTaskCount: sc.openTaskCount,
           pos: { ...sc.anchor },
           vel: { x: 0, y: 0, z: 0 },
@@ -1150,6 +1235,9 @@ export class Brain2GraphView extends ItemView {
               .filter((e) => !e.task.done);
 
       const isBridge = activeCluster !== null && cid !== activeCluster.id;
+      const isPersonalNote =
+        Boolean(clusterObj?.personal) ||
+        isPersonalDomain(`${note.path} ${note.title}`, note.tags ?? [], extraPersonal);
       const noteFocusScore = isNoteArch
         ? 0.05
         : isNoteRef
@@ -1157,7 +1245,7 @@ export class Brain2GraphView extends ItemView {
           : isBridge
             ? Math.min(0.38, prom.score)
             : prom.score;
-      const color = focusTemperatureColor(noteFocusScore, isNoteArch);
+      const color = focusTemperatureColor(noteFocusScore, isNoteArch, isPersonalNote);
 
       // Concise Top-Tag label for medium/far zoom in Gesamtnetz (avoids "only balloons")
       const topTags = (note.tags ?? []).slice(0, 2).map((t) => `#${t}`);
@@ -1219,6 +1307,7 @@ export class Brain2GraphView extends ItemView {
         tier: isBridge || isNoteArch || isNoteRef ? "dormant" : prom.tier,
         archived: isNoteArch,
         reference: isNoteRef,
+        personal: isPersonalNote,
         openTaskCount: openTaskEntries.length,
         pos,
         vel: { x: 0, y: 0, z: 0 },
@@ -1232,7 +1321,9 @@ export class Brain2GraphView extends ItemView {
           const norm = Math.max(0, Math.min(1, eff.score / 100));
           const taskUrgent =
             eff.level === "critical" || (prom.nearestDueDays !== null && prom.nearestDueDays <= 3);
-          const taskColor = rgbToHex(mixRgb([196, 62, 166], [255, 42, 146], norm));
+          const taskColor = isPersonalNote
+            ? rgbToHex(mixRgb([245, 158, 45], [251, 82, 118], norm))
+            : rgbToHex(mixRgb([196, 62, 166], [255, 42, 146], norm));
           const taskRadius = 5.5 + norm * 8.5; // 5.5..14.0 scaled directly by calculated dynamic priority
           this.simNodes.push({
             id: taskId,
@@ -1245,6 +1336,7 @@ export class Brain2GraphView extends ItemView {
             clusterColor: taskColor,
             prominence: Math.max(0.75, norm),
             tier: taskUrgent ? "urgent" : "active",
+            personal: isPersonalNote,
             dueDate: task.dueDate,
             done: task.done,
             tags: task.tags ?? [],
@@ -1739,14 +1831,17 @@ export class Brain2GraphView extends ItemView {
         ctx.fill();
       }
 
+      const useOrganic = Boolean(node.personal) && node.kind !== "task" && !node.reference;
       const mesh =
-        node.kind === "cluster"
-          ? MESH_CLUSTER
-          : node.kind === "task"
-            ? MESH_TASK
-            : node.reference
-              ? MESH_REFERENCE
-              : MESH_NOTE;
+        node.kind === "task"
+          ? MESH_TASK
+          : node.reference
+            ? MESH_REFERENCE
+            : useOrganic
+              ? MESH_ORGANIC_SPHERE
+              : node.kind === "cluster"
+                ? MESH_CLUSTER
+                : MESH_NOTE;
 
       const meshScale = node.kind === "cluster" ? node.radius * 1.12 : node.radius * 1.24;
       const localSpinY = hashSeed(node.id) * Math.PI * 2;
@@ -1766,11 +1861,12 @@ export class Brain2GraphView extends ItemView {
         fov,
         distance: this.distance,
         baseRgb,
-        fillAlpha: node.archived ? 0.42 : node.reference ? 0.72 : 0.9,
+        fillAlpha: node.archived ? 0.42 : node.reference ? 0.72 : 0.92,
         strokeColor: isHighlightedNode
           ? textColor
           : rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.48), node.archived ? 0.35 : 0.72),
         strokeWidth: isHighlightedNode ? 1.45 : node.kind === "cluster" ? 0.9 : 0.75,
+        softOrganic: useOrganic && !isHighlightedNode,
       });
 
       // Crisp open-task badge dot on medallion/note rim

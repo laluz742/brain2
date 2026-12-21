@@ -145,10 +145,39 @@ function createHexPrism(): PolyMesh {
   return ensureOutwardWinding(vertices, faces);
 }
 
+// 5. Smooth Subdivided Geodesic Sphere (42 vertices, 80 faces) — Warm, Rounded Personal Life Areas
+function createSubdividedSphere(): PolyMesh {
+  const base = createIcosahedron();
+  const vertices: Vec3[] = base.vertices.map((v) => ({ ...v }));
+  const midCache = new Map<string, number>();
+
+  const getMid = (i1: number, i2: number): number => {
+    const key = i1 < i2 ? `${i1}_${i2}` : `${i2}_${i1}`;
+    const existing = midCache.get(key);
+    if (existing !== undefined) return existing;
+    const a = vertices[i1];
+    const b = vertices[i2];
+    const mid = normalize({ x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, z: (a.z + b.z) * 0.5 });
+    const idx = vertices.push(mid) - 1;
+    midCache.set(key, idx);
+    return idx;
+  };
+
+  const faces: number[][] = [];
+  for (const [a, b, c] of base.faces) {
+    const ab = getMid(a, b);
+    const bc = getMid(b, c);
+    const ca = getMid(c, a);
+    faces.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+  }
+  return ensureOutwardWinding(vertices, faces);
+}
+
 export const MESH_CLUSTER = createIcosahedron();
 export const MESH_TASK = createOctahedron(1.42);
 export const MESH_NOTE = createCube();
 export const MESH_REFERENCE = createHexPrism();
+export const MESH_ORGANIC_SPHERE = createSubdividedSphere();
 
 const LIGHT_DIR = normalize({ x: -0.45, y: -0.58, z: -0.68 });
 const SHADOW_RGB: RGB = [12, 15, 32];
@@ -199,11 +228,14 @@ export interface PolyRenderParams {
   strokeColor?: string;
   strokeWidth?: number;
   wireframeAccent?: boolean;
+  softOrganic?: boolean;
 }
+
+const WARM_SHADOW_RGB: RGB = [42, 24, 34];
 
 /**
  * Projects and renders a true 3D polyhedron with backface culling, per-facet Lambert shading,
- * and crisp architectural wireframe edges.
+ * and crisp architectural wireframe edges (or soft organic shading when softOrganic is true).
  */
 export function drawPolyhedron3D(p: PolyRenderParams): void {
   const {
@@ -223,6 +255,7 @@ export function drawPolyhedron3D(p: PolyRenderParams): void {
     fillAlpha,
     strokeColor,
     strokeWidth = 0.85,
+    softOrganic = false,
   } = p;
 
   const cosL = Math.cos(localSpinY);
@@ -279,14 +312,15 @@ export function drawPolyhedron3D(p: PolyRenderParams): void {
   // 3. Painter's sort back-to-front
   visibleFaces.sort((a, b) => b.avgZ - a.avgZ);
 
+  const shadowBase = softOrganic ? WARM_SHADOW_RGB : SHADOW_RGB;
   const edgeCol = strokeColor ?? rgbaCss(mixRgb(baseRgb, HIGHLIGHT_RGB, 0.45), 0.72);
 
   for (const vf of visibleFaces) {
-    // Matte architectural facet shading (no fake glossy blobs)
+    // Matte architectural facet shading (or warm smooth shading for organic personal spheres)
     const litRgb =
       vf.light >= 0.5
-        ? mixRgb(baseRgb, HIGHLIGHT_RGB, (vf.light - 0.5) * 0.65)
-        : mixRgb(SHADOW_RGB, baseRgb, 0.34 + vf.light * 1.32);
+        ? mixRgb(baseRgb, HIGHLIGHT_RGB, (vf.light - 0.5) * (softOrganic ? 0.52 : 0.65))
+        : mixRgb(shadowBase, baseRgb, (softOrganic ? 0.44 : 0.34) + vf.light * (softOrganic ? 1.12 : 1.32));
 
     ctx.beginPath();
     const first = screenVerts[vf.indices[0]];
@@ -300,8 +334,8 @@ export function drawPolyhedron3D(p: PolyRenderParams): void {
     ctx.fillStyle = rgbaCss(litRgb, fillAlpha);
     ctx.fill();
 
-    ctx.strokeStyle = edgeCol;
-    ctx.lineWidth = strokeWidth;
+    ctx.strokeStyle = softOrganic ? rgbaCss(litRgb, Math.min(1, fillAlpha * 0.9)) : edgeCol;
+    ctx.lineWidth = softOrganic ? 0.55 : strokeWidth;
     ctx.lineJoin = "round";
     ctx.stroke();
   }
