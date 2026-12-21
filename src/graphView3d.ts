@@ -2139,7 +2139,30 @@ export class Brain2GraphView extends ItemView {
       (e) => {
         e.preventDefault();
         const factor = Math.exp(e.deltaY * 0.0012);
-        this.goalDistance = Math.max(55, Math.min(1800, this.goalDistance * factor));
+        const zoomingIn = e.deltaY < 0;
+
+        if (zoomingIn) {
+          // 1. Zoom-to-Cursor (Revit/CAD style): pull camera target toward the point under the mouse
+          const rect = canvas.getBoundingClientRect();
+          const offX = e.clientX - (rect.left + rect.width * 0.5);
+          const offY = e.clientY - (rect.top + rect.height * 0.5);
+          const pull = Math.min(0.32, Math.max(0.06, (1 - factor) * 0.9));
+          this.panByScreenDelta(-offX * pull, -offY * pull);
+
+          // 2. Infinite Forward Dolly when already close: fly smoothly through 3D space to any distant cluster
+          if (this.goalDistance <= 130) {
+            const cosY = Math.cos(this.yaw);
+            const sinY = Math.sin(this.yaw);
+            const cosP = Math.cos(this.pitch);
+            const sinP = Math.sin(this.pitch);
+            const step = Math.min(110, Math.max(24, Math.abs(e.deltaY) * 0.55));
+            this.goalTarget.x += sinY * cosP * step;
+            this.goalTarget.y += sinP * step;
+            this.goalTarget.z += cosY * cosP * step;
+          }
+        }
+
+        this.goalDistance = Math.max(55, Math.min(2200, this.goalDistance * factor));
       },
       { passive: false }
     );
