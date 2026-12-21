@@ -322,4 +322,52 @@ describe("Brain2 Core Engine", () => {
     const fokus = buildFokusMarkdown([], new Map([[archivedNote.path, archivedNote]]), "_brain", now);
     expect(fokus).not.toContain("Alte Checkliste");
   });
+
+  it("connects notes via shared #tags and unresolved [[Breadcrumbs]] and generates Heute.md", async () => {
+    const { extractNoteTags, extractLinksAndBreadcrumbs } = await import("../src/engine");
+    const { buildHeuteMarkdown } = await import("../src/markdown");
+    const now = Date.parse("2026-12-21T09:00:00Z");
+
+    const mdA = "---\ntags: [revit, elektro]\n---\nMit [[Tom]] zu #verteiler gesprochen.";
+    const mdB = "Notiz zu [[Tom]] und #verteiler Planung.";
+
+    expect(extractNoteTags(mdA)).toEqual(["revit", "elektro", "verteiler"]);
+    const linksA = extractLinksAndBreadcrumbs(mdA, ["a.md", "b.md"]);
+    const linksB = extractLinksAndBreadcrumbs(mdB, ["a.md", "b.md"]);
+    expect(linksA.breadcrumbs).toContain("Tom");
+    expect(linksB.breadcrumbs).toContain("Tom");
+
+    const mk = (
+      path: string,
+      tags: string[],
+      breadcrumbs: string[],
+      embedding: number[]
+    ): IndexedNote => ({
+      path,
+      kind: "note",
+      mtime: now,
+      contentHash: path,
+      title: path,
+      summary: "Kurzfassung",
+      transcriptOrOcr: null,
+      entities: [],
+      tags,
+      breadcrumbs,
+      tasks: [{ text: "Verteiler prüfen", dueDate: "2026-12-22", done: false, tags: ["revit"], project: "ZWP" }],
+      explicitLinks: [],
+      embedding,
+      processedAt: now,
+    });
+
+    const nA = mk("a.md", ["revit", "verteiler"], ["Tom"], [1, 0, 0]);
+    const nB = mk("b.md", [], ["Tom"], [0, 1, 0]);
+    const nC = mk("c.md", ["verteiler"], [], [0, 0, 1]);
+    const edges = buildGraphEdges([nA, nB, nC], 0.99, 3);
+    expect(edges.some((e) => e.reason.includes("Breadcrumb"))).toBe(true);
+    expect(edges.some((e) => e.reason.includes("Gemeinsame Tags"))).toBe(true);
+
+    const heute = buildHeuteMarkdown([], new Map([[nA.path, nA]]), "_brain", now);
+    expect(heute).toContain("# Heute");
+    expect(heute).toContain("Verteiler prüfen");
+  });
 });

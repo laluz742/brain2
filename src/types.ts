@@ -35,12 +35,19 @@ export interface IndexedNote {
   summary: string;
   transcriptOrOcr: string | null;
   entities: string[];
+  tags?: string[]; // note-level #tags (frontmatter + inline)
+  breadcrumbs?: string[]; // unresolved [[links]] acting as shared bridges
   tasks: ExtractedTask[];
   explicitLinks: string[]; // resolved note paths from [[...]]
   pinnedCluster?: string; // optional manual cluster override from frontmatter
   archived?: boolean; // auto-detected from frontmatter status or folder (Archiv/)
   embedding: number[];
   processedAt: number;
+}
+
+export interface WeeklySynthesis {
+  generatedAt: number;
+  markdown: string;
 }
 
 export interface GraphEdge {
@@ -104,6 +111,7 @@ export interface BrainPersistedData {
   savedAssociations: SavedAssociation[];
   archivedPaths: string[];
   archivedProjects: string[];
+  lastSynthesis?: WeeklySynthesis | null;
   queue: PendingJob[];
   lastClusteredAt: number;
 }

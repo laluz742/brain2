@@ -474,6 +474,57 @@ export default class Brain2Plugin extends Plugin {
     this.refreshOpenGraphViews();
   }
 
+  async runWeeklySynthesis(showNotice: boolean = true): Promise<string> {
+    const provider = createProvider(this.data.settings, obsidianHttpClient);
+    const nowMs = Date.now();
+    const cutoff = nowMs - 14 * 24 * 60 * 60 * 1000;
+
+    const recentNotes = Object.values(this.data.notes)
+      .filter((n) => !this.isNoteArchived(n.path))
+      .sort((a, b) => b.mtime - a.mtime);
+
+    const inWindow = recentNotes.filter((n) => n.mtime >= cutoff);
+    const chosen = (inWindow.length >= 3 ? inWindow : recentNotes).slice(0, 30);
+
+    const entries = chosen.map((n) => {
+      const openCount = n.tasks.filter((t) => !t.done).length;
+      const tagsStr = n.tags?.length ? ` [${n.tags.map((g) => `#${g}`).join(", ")}]` : "";
+      return `${n.title}${tagsStr}: ${n.summary || "(keine Kurzfassung)"}${
+        openCount ? ` (${openCount} offene Aufgaben)` : ""
+      }`;
+    });
+
+    if (showNotice) new Notice(`Brain2: Erstelle Muster- & Wochen-Synthese (${provider.name})…`);
+
+    const d = new Date(nowMs);
+    const isoToday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+      d.getDate()
+    ).padStart(2, "0")}`;
+
+    const body = await provider.synthesizePeriod(entries, isoToday);
+    const fullMd = [
+      "---",
+      "brain_generated: true",
+      `updated: ${isoToday}`,
+      "---",
+      "",
+      `# Wochen-Synthese · ${isoToday}`,
+      "",
+      body,
+      "",
+    ].join("\n");
+
+    const brainDir = this.data.settings.brainFolder.replace(/\/+$/, "");
+    await this.createVaultBridge().writeBrainFile(`${brainDir}/Synthese.md`, fullMd);
+
+    this.data.lastSynthesis = { generatedAt: nowMs, markdown: body };
+    await this.saveBrainData();
+    this.refreshOpenGraphViews();
+
+    if (showNotice) new Notice("Brain2: Wochen-Synthese aktualisiert (_brain/Synthese.md).");
+    return body;
+  }
+
   async testProviderConnection(): Promise<void> {
     const provider = createProvider(this.data.settings, obsidianHttpClient);
     new Notice(`Brain2: Teste Verbindung (${provider.name})…`);

@@ -81,22 +81,55 @@ export function buildGraphEdges(
     }
   }
 
-  // 2. Automatic semantic + entity-boosted kNN links
+  // 2. Shared [[Breadcrumbs]] (unresolved links like [[Tom]] bridge notes together)
+  const notesByBreadcrumb = new Map<string, string[]>();
+  for (const note of notes) {
+    for (const bc of note.breadcrumbs ?? []) {
+      const key = bc.toLowerCase();
+      const list = notesByBreadcrumb.get(key) ?? [];
+      list.push(note.path);
+      notesByBreadcrumb.set(key, list);
+    }
+  }
+  for (const [bcKey, paths] of notesByBreadcrumb.entries()) {
+    if (paths.length < 2 || paths.length > 15) continue;
+    for (let i = 0; i < paths.length; i++) {
+      for (let j = i + 1; j < paths.length; j++) {
+        const key = pairKey(paths[i], paths[j]);
+        if (!edgeMap.has(key)) {
+          edgeMap.set(key, {
+            from: paths[i],
+            to: paths[j],
+            weight: 0.85,
+            type: "auto",
+            reason: `Gemeinsamer Breadcrumb: [[${bcKey}]]`,
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Automatic semantic + entity + #tag boosted kNN links
   for (const note of notes) {
     const candidates: Array<{ other: IndexedNote; weight: number; reason: string }> = [];
+    const noteTagsSet = new Set((note.tags ?? []).map((t) => t.toLowerCase()));
 
     for (const other of notes) {
       if (other.path === note.path) continue;
       const sim = cosineSimilarity(note.embedding, other.embedding);
       const shared = sharedEntities(note, other);
-      const entityBoost = Math.min(0.24, shared.length * 0.08);
-      const weight = Math.min(0.95, sim + entityBoost);
+      const sharedTags = (other.tags ?? []).filter((t) => noteTagsSet.has(t.toLowerCase()));
+      const entityBoost = Math.min(0.22, shared.length * 0.08);
+      const tagBoost = Math.min(0.32, sharedTags.length * 0.16);
+      const weight = Math.min(0.95, sim + entityBoost + tagBoost);
 
-      if (weight >= similarityThreshold) {
-        const reason = shared.length
-          ? `Gemeinsame Begriffe: ${shared.slice(0, 3).join(", ")}`
-          : `Inhaltliche Nähe (${Math.round(sim * 100)} %)`;
-        candidates.push({ other, weight, reason });
+      if (weight >= similarityThreshold || sharedTags.length > 0) {
+        const reason = sharedTags.length
+          ? `Gemeinsame Tags: ${sharedTags.slice(0, 3).map((t) => `#${t}`).join(", ")}`
+          : shared.length
+            ? `Gemeinsame Begriffe: ${shared.slice(0, 3).join(", ")}`
+            : `Inhaltliche Nähe (${Math.round(sim * 100)} %)`;
+        candidates.push({ other, weight: Math.max(weight, sharedTags.length > 0 ? 0.68 : weight), reason });
       }
     }
 

@@ -117,6 +117,105 @@ export function buildFokusMarkdown(
 }
 
 /**
+ * Generates _brain/Heute.md:
+ * Automatic daily briefing (top tasks by dynamic priority, active clusters, recent notes, saved associations).
+ */
+export function buildHeuteMarkdown(
+  clusters: ClusterInfo[],
+  notesByPath: Map<string, IndexedNote>,
+  brainFolder: string,
+  nowMs: number,
+  archivedPaths: Set<string> = new Set(),
+  archivedProjects: Set<string> = new Set()
+): string {
+  const isoToday = formatIsoDate(nowMs);
+  const clusterNameByPath = new Map<string, string>();
+  for (const c of clusters) {
+    for (const p of c.notePaths) clusterNameByPath.set(p, c.name);
+  }
+
+  const openTasks: Array<{
+    text: string;
+    dueDate: string | null;
+    project: string;
+    notePath: string;
+    noteTitle: string;
+    effScore: number;
+    prioLabel: string;
+  }> = [];
+
+  const recentNotes: IndexedNote[] = [];
+  const sevenDaysAgo = nowMs - 7 * 24 * 60 * 60 * 1000;
+
+  for (const note of notesByPath.values()) {
+    if (note.archived || archivedPaths.has(note.path)) continue;
+    const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
+    if (archivedProjects.has(clusterName)) continue;
+
+    if (note.mtime >= sevenDaysAgo) {
+      recentNotes.push(note);
+    }
+    for (const t of note.tasks) {
+      if (t.done) continue;
+      const proj = t.project || clusterName;
+      if (archivedProjects.has(proj)) continue;
+      const eff = computeTaskEffectivePriority(t, nowMs);
+      openTasks.push({
+        text: t.text,
+        dueDate: t.dueDate,
+        project: proj,
+        notePath: note.path,
+        noteTitle: note.title,
+        effScore: eff.score,
+        prioLabel: formatPriorityLabel(eff.basePriority),
+      });
+    }
+  }
+
+  openTasks.sort((a, b) => b.effScore - a.effScore);
+  recentNotes.sort((a, b) => b.mtime - a.mtime);
+
+  const lines: string[] = [
+    "---",
+    "brain_generated: true",
+    `updated: ${isoToday}`,
+    "---",
+    "",
+    `# Heute · ${isoToday}`,
+    "",
+    `> [[${brainFolder}/Fokus|Fokus]] · [[${brainFolder}/Aufgaben|Aufgaben]] · [[${brainFolder}/Synthese|Wochen-Synthese]]`,
+    "",
+    "## Was heute zählt (Top-Aufgaben)",
+    "",
+  ];
+
+  if (openTasks.length === 0) {
+    lines.push("_Keine offenen Aufgaben im Fokus._", "");
+  } else {
+    for (const t of openTasks.slice(0, 8)) {
+      const due = t.dueDate ? ` · 📅 ${t.dueDate}` : "";
+      lines.push(
+        `- [ ] ${t.text}${due} · **${t.prioLabel} (${t.effScore})** — _${t.project}_ · [[${t.notePath}|${t.noteTitle}]]`
+      );
+    }
+    lines.push("");
+  }
+
+  lines.push("## Zuletzt bewegt (7 Tage)", "");
+  if (recentNotes.length === 0) {
+    lines.push("_Keine neuen Notizen in den letzten 7 Tagen._", "");
+  } else {
+    for (const n of recentNotes.slice(0, 6)) {
+      lines.push(`- **[[${n.path}|${n.title}]]**${n.summary ? ` — ${n.summary}` : ""}`);
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}
+
+
+/**
  * Generates _brain/Aufgaben.md:
  * Complete structured task list grouped by project, showing #tags, due dates, and source note links.
  */

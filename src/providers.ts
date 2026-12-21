@@ -20,6 +20,7 @@ export interface AIProvider {
   extract(input: ExtractInput): Promise<ExtractionResult>;
   embed(text: string): Promise<number[]>;
   nameCluster(noteSummaries: string[]): Promise<{ name: string; summary: string }>;
+  synthesizePeriod(recentEntries: string[], referenceDateIso: string): Promise<string>;
 }
 
 function buildExtractionPrompt(input: ExtractInput): string {
@@ -218,6 +219,49 @@ export class GeminiProvider implements AIProvider {
       summary: parsed.summary?.trim() || "",
     };
   }
+
+  async synthesizePeriod(recentEntries: string[], referenceDateIso: string): Promise<string> {
+    const prompt = buildSynthesisPrompt(recentEntries, referenceDateIso);
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      this.model
+    )}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+
+    const res = await this.http({
+      url,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.3 },
+      }),
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Gemini synthesizePeriod failed (${res.status})`);
+    }
+    const data = res.json as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+  }
+}
+
+function buildSynthesisPrompt(recentEntries: string[], referenceDateIso: string): string {
+  return [
+    `Du bist der ruhige, scharfsinnige Denkpartner eines persönlichen deutschen Second Brain (Datum: ${referenceDateIso}).`,
+    "Analysiere die folgenden aktuellen Notizen und Aufgaben der letzten 14 Tage und erstelle eine knappe, glasklare Markdown-Synthese:",
+    "",
+    "Struktur (kurz, konkret, ohne Floskeln):",
+    "## Wiederkehrende Themen & Schwerpunkte",
+    "- 3–5 prägnante Punkte, was dich gerade wirklich beschäftigt.",
+    "## Unerwartete Zusammenhänge zwischen Projekten",
+    "- Wo berühren sich unterschiedliche Projekte/Gedanken?",
+    "## Offene Fragen & Entscheidungen",
+    "- Welche offenen Fäden oder Entscheidungen verdienen deine Aufmerksamkeit?",
+    "",
+    "Aktuelle Einträge:",
+    ...recentEntries.slice(0, 35).map((e) => `- ${e}`),
+  ].join("\n");
 }
 
 /**
@@ -341,6 +385,29 @@ export class OpenAIProvider implements AIProvider {
       summary: parsed.summary?.trim() || "",
     };
   }
+
+  async synthesizePeriod(recentEntries: string[], referenceDateIso: string): Promise<string> {
+    const prompt = buildSynthesisPrompt(recentEntries, referenceDateIso);
+    const res = await this.http({
+      url: "https://api.openai.com/v1/chat/completions",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        temperature: 0.3,
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`OpenAI synthesizePeriod failed (${res.status})`);
+    }
+    const data = res.json as { choices?: Array<{ message?: { content?: string } }> };
+    return data.choices?.[0]?.message?.content?.trim() || "";
+  }
 }
 
 /**
@@ -410,6 +477,18 @@ export class LocalFallbackProvider implements AIProvider {
       name,
       summary: `${noteSummaries.length} zusammengehörige Notizen.`,
     };
+  }
+
+  async synthesizePeriod(recentEntries: string[], referenceDateIso: string): Promise<string> {
+    return [
+      `## Rückblick (${referenceDateIso})`,
+      "",
+      `${recentEntries.length} aktive Einträge in den letzten 14 Tagen:`,
+      "",
+      ...recentEntries.slice(0, 10).map((e) => `- ${e}`),
+      "",
+      "_Hinweis: Mit aktiviertem OpenAI- oder Gemini-Key erstellt Brain2 hier eine tiefere Muster- & Projekt-Synthese._",
+    ].join("\n");
   }
 }
 

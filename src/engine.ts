@@ -8,6 +8,7 @@ import {
   buildAufgabenMarkdown,
   buildClusterMarkdown,
   buildFokusMarkdown,
+  buildHeuteMarkdown,
   sanitizeFilename,
 } from "./markdown";
 import { AIProvider } from "./providers";
@@ -99,12 +100,51 @@ export function detectArchivedNote(markdown: string | undefined, path: string): 
   return false;
 }
 
-export function extractExplicitLinks(
+export function extractNoteTags(markdown: string): string[] {
+  const tags = new Set<string>();
+  const ignored = new Set(["task", "todo", "aufgabe", "high", "hoch", "medium", "mittel", "low", "niedrig", "p1", "p2", "p3"]);
+
+  // 1. Frontmatter tags: [a, b] or YAML list
+  const fm = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (fm) {
+    const inlineList = fm[1].match(/^tags\s*:\s*\[([^\]]*)\]/im);
+    if (inlineList) {
+      for (const raw of inlineList[1].split(",")) {
+        const clean = raw.trim().replace(/^["'#]+|["']+$/g, "");
+        if (clean && !ignored.has(clean.toLowerCase())) tags.add(clean);
+      }
+    } else {
+      const block = fm[1].match(/^tags\s*:\s*\r?\n((?:\s*-\s*.+\r?\n?)+)/im);
+      if (block) {
+        for (const line of block[1].split(/\r?\n/)) {
+          const item = line.match(/^\s*-\s*(.+)$/);
+          if (!item) continue;
+          const clean = item[1].trim().replace(/^["'#]+|["']+$/g, "");
+          if (clean && !ignored.has(clean.toLowerCase())) tags.add(clean);
+        }
+      }
+    }
+  }
+
+  // 2. Inline #tags in body (strip frontmatter first)
+  const body = fm ? markdown.slice(fm[0].length) : markdown;
+  for (const m of body.matchAll(/(?:^|\s)#([a-zA-ZäöüÄÖÜß][a-zA-ZäöüÄÖÜß0-9_/-]{1,32})/g)) {
+    const clean = m[1].trim();
+    if (!ignored.has(clean.toLowerCase()) && !/^(?:projekt|project|p)\//i.test(clean)) {
+      tags.add(clean);
+    }
+  }
+
+  return Array.from(tags).slice(0, 12);
+}
+
+export function extractLinksAndBreadcrumbs(
   markdown: string,
   allNotePaths: string[]
-): string[] {
+): { explicitLinks: string[]; breadcrumbs: string[] } {
   const matches = markdown.matchAll(/\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g);
-  const resolved: string[] = [];
+  const explicitLinks: string[] = [];
+  const breadcrumbs: string[] = [];
 
   for (const m of matches) {
     const rawTarget = m[1].trim();
@@ -121,11 +161,20 @@ export function extractExplicitLinks(
       );
     });
 
-    if (hit && !resolved.includes(hit)) {
-      resolved.push(hit);
+    if (hit) {
+      if (!explicitLinks.includes(hit)) explicitLinks.push(hit);
+    } else if (!breadcrumbs.includes(rawTarget)) {
+      breadcrumbs.push(rawTarget);
     }
   }
-  return resolved;
+  return { explicitLinks, breadcrumbs };
+}
+
+export function extractExplicitLinks(
+  markdown: string,
+  allNotePaths: string[]
+): string[] {
+  return extractLinksAndBreadcrumbs(markdown, allNotePaths).explicitLinks;
 }
 
 function extractExcalidrawPlainText(markdown: string): string {
@@ -292,18 +341,26 @@ export class BrainEngine {
     let mimeType: string | undefined;
     let contentHash = "";
     let explicitLinks: string[] = [];
+    let breadcrumbs: string[] = [];
+    let noteTags: string[] = [];
     let pinnedCluster: string | undefined;
 
     if (kind === "note") {
       markdownText = await this.vault.readText(file.path);
       contentHash = hashString(markdownText);
-      explicitLinks = extractExplicitLinks(markdownText, allNotePaths);
+      const parsedLinks = extractLinksAndBreadcrumbs(markdownText, allNotePaths);
+      explicitLinks = parsedLinks.explicitLinks;
+      breadcrumbs = parsedLinks.breadcrumbs;
+      noteTags = extractNoteTags(markdownText);
       pinnedCluster = extractFrontmatterCluster(markdownText);
     } else if (kind === "excalidraw") {
       const rawMd = await this.vault.readText(file.path);
       const plainText = extractExcalidrawPlainText(rawMd);
       pinnedCluster = extractFrontmatterCluster(rawMd);
-      explicitLinks = extractExplicitLinks(plainText, allNotePaths);
+      const parsedLinks = extractLinksAndBreadcrumbs(plainText, allNotePaths);
+      explicitLinks = parsedLinks.explicitLinks;
+      breadcrumbs = parsedLinks.breadcrumbs;
+      noteTags = extractNoteTags(rawMd);
 
       const pngPath = file.path.replace(/\.md$/i, ".png");
       if (this.vault.exists(pngPath)) {
@@ -339,11 +396,18 @@ export class BrainEngine {
       inferProjectFromPath(file.path);
     const mergedTasks = mergeTasks(parsedTasks, extraction.tasks, fallbackProject);
 
+    // Combine note-level tags with any task-level tags
+    const allTagsSet = new Set<string>(noteTags);
+    for (const t of mergedTasks) {
+      for (const g of t.tags ?? []) allTagsSet.add(g);
+    }
+
     const embedSource = [
       extraction.title,
       extraction.summary,
       extraction.transcriptOrOcr ?? "",
       extraction.entities.join(", "),
+      Array.from(allTagsSet).join(", "),
     ]
       .filter(Boolean)
       .join("\n");
@@ -359,6 +423,8 @@ export class BrainEngine {
       summary: extraction.summary,
       transcriptOrOcr: extraction.transcriptOrOcr,
       entities: extraction.entities,
+      tags: Array.from(allTagsSet),
+      breadcrumbs,
       tasks: mergedTasks,
       explicitLinks,
       pinnedCluster,
@@ -452,6 +518,16 @@ export class BrainEngine {
       archivedProjectsSet
     );
     await this.vault.writeBrainFile(`${brainDir}/Aufgaben.md`, aufgabenMd);
+
+    const heuteMd = buildHeuteMarkdown(
+      newClusters,
+      notesByPath,
+      brainDir,
+      nowMs,
+      archivedPathsSet,
+      archivedProjectsSet
+    );
+    await this.vault.writeBrainFile(`${brainDir}/Heute.md`, heuteMd);
 
     const expectedClusterFiles = new Set<string>();
     for (const cluster of newClusters) {
