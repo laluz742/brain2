@@ -609,6 +609,21 @@ export async function handleAlexaRequest(body, deps) {
         }),
       };
     }
+    if (/\bzutaten\s+(?:für|fuer|von)\b/i.test(item)) {
+      if (!isRoleAllowed(role, "rezepte", rules)) {
+        return {
+          statusCode: 200,
+          payload: buildAlexaResponse("Rezepte sind für deine Stimme nicht freigegeben."),
+        };
+      }
+      const answer = await runSmartAlexaAgent(
+        `Der Nutzer möchte: "Setze ${item} auf den Einkaufszettel". Suche das passende Rezept mit brain2_search, lies die Zutaten mit brain2_read_note und setze alle nötigen Zutaten mit shopping_add auf den Einkaufszettel.`,
+        role,
+        rules,
+        deps
+      );
+      return { statusCode: 200, payload: buildAlexaResponse(answer) };
+    }
     const added = addItemsToShoppingList(deps.vaultPath, item);
     return {
       statusCode: 200,
@@ -712,37 +727,11 @@ export async function handleAlexaRequest(body, deps) {
     return { statusCode: 200, payload: buildAlexaResponse(answer) };
   }
 
-  if (intentName === "RecipeToShoppingIntent") {
-    if (!isRoleAllowed(role, "rezepte", rules) || !isRoleAllowed(role, "einkaufszettel", rules)) {
-      return {
-        statusCode: 200,
-        payload: buildAlexaResponse(
-          "Rezepte auf den Einkaufszettel zu setzen ist für deine Stimme nicht freigegeben."
-        ),
-      };
-    }
-    const recipe = slotVal("recipe");
-    if (!recipe) {
-      return {
-        statusCode: 200,
-        payload: buildAlexaResponse("Für welches Rezept soll ich die Zutaten auf den Einkaufszettel setzen?", {
-          shouldEndSession: false,
-        }),
-      };
-    }
-    const answer = await runSmartAlexaAgent(
-      `Suche das Rezept für "${recipe}" in meinen Notizen, lies die Zutaten und setze alle nötigen Zutaten mit shopping_add auf meinen Einkaufszettel.`,
-      role,
-      rules,
-      deps
-    );
-    return { statusCode: 200, payload: buildAlexaResponse(answer) };
-  }
-
-  // Free-speech / smart queries (recipes -> shopping list, vacation ideas, search, weekly tasks)
+  // Free-speech / smart queries (any topic: recipes, vacation, ideas, search, projects, etc.)
   const freeQuery = slotVal("query") || slotVal("noteText") || slotVal("item");
   if (intentName === "AskBrainIntent" && freeQuery) {
-    const answer = await runSmartAlexaAgent(freeQuery, role, rules, deps);
+    const prompt = `Der Nutzer fragt nach seinen Notizen: "${freeQuery}". Suche ZUERST mit brain2_search nach den passenden Schlüsselwörtern (lies bei Treffern relevante Notizen mit brain2_read_note) und fasse konkret zum Vorlesen zusammen, was dazu in seinem Second Brain steht. Stelle keine Gegenfrage ohne vorher gesucht zu haben.`;
+    const answer = await runSmartAlexaAgent(prompt, role, rules, deps);
     return { statusCode: 200, payload: buildAlexaResponse(answer) };
   }
 

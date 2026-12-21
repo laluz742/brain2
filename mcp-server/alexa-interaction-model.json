@@ -2,6 +2,11 @@
   "interactionModel": {
     "languageModel": {
       "invocationName": "hauswichtel bot",
+      "modelConfiguration": {
+        "fallbackIntentSensitivity": {
+          "level": "LOW"
+        }
+      },
       "intents": [
         {
           "name": "AMAZON.CancelIntent",
@@ -106,24 +111,6 @@
           ]
         },
         {
-          "name": "RecipeToShoppingIntent",
-          "slots": [
-            {
-              "name": "recipe",
-              "type": "AMAZON.SearchQuery"
-            }
-          ],
-          "samples": [
-            "packe die zutaten für {recipe} auf die einkaufsliste",
-            "packe die zutaten für {recipe} auf den einkaufszettel",
-            "setze die zutaten für {recipe} auf die einkaufsliste",
-            "setze die zutaten für {recipe} auf den einkaufszettel",
-            "zutaten für {recipe} auf die einkaufsliste",
-            "zutaten für {recipe} auf den einkaufszettel",
-            "zutaten für {recipe} einkaufen"
-          ]
-        },
-        {
           "name": "CaptureNoteIntent",
           "slots": [
             {
@@ -184,36 +171,31 @@
             }
           ],
           "samples": [
-            "was habe ich mir aufgeschrieben zu {query}",
-            "was habe ich aufgeschrieben zu {query}",
-            "was habe ich zu {query}",
-            "was habe ich über {query}",
-            "was steht in meinen notizen zu {query}",
-            "was steht in meinen notizen über {query}",
-            "was steht bei {query}",
-            "welche ideen hatte ich zu {query}",
-            "welche ideen habe ich zu {query}",
-            "ideen zu {query}",
-            "welche rezepte habe ich zu {query}",
-            "welche rezepte habe ich mit {query}",
-            "rezept für {query}",
-            "rezepte mit {query}",
-            "hast du ein rezept für {query}",
-            "welche urlaubsideen habe ich für {query}",
-            "urlaubsideen für {query}",
-            "urlaub {query}",
-            "suche nach {query}",
+            "welche {query}",
+            "welches {query}",
+            "welcher {query}",
+            "was habe ich {query}",
+            "was steht {query}",
+            "was weißt du {query}",
+            "hast du {query}",
+            "habe ich {query}",
+            "gib mir {query}",
+            "sag mir {query}",
+            "zeig mir {query}",
+            "erzähl mir {query}",
+            "meine {query}",
+            "mein {query}",
             "suche {query}",
-            "such mal nach {query}",
+            "suche nach {query}",
             "such {query}",
+            "such mal nach {query}",
             "finde {query}",
             "schau mal nach {query}",
             "erinnere mich an {query}",
-            "was weißt du über {query}",
-            "erzähl mir von {query}",
-            "wie war das mit {query}",
-            "frage zu {query}",
-            "infos zu {query}"
+            "wie war {query}",
+            "wo ist {query}",
+            "infos zu {query}",
+            "frage zu {query}"
           ]
         }
       ],
