@@ -482,6 +482,16 @@ export class Brain2GraphView extends ItemView {
 
     tabsGroup.createSpan({ cls: "brain2-toolbar-sep" });
 
+    this.focusToggleBtnEl = this.createIconBtn(
+      tabsGroup,
+      "panel-left",
+      "Fokus-Leiste (aktuelle Aufgaben) ein-/ausblenden",
+      { cls: this.showFocusPanel ? "is-active" : "" }
+    );
+    this.focusToggleBtnEl.addEventListener("click", () => {
+      this.setFocusPanelOpen(!this.showFocusPanel);
+    });
+
     const syncBtn = this.createIconBtn(
       tabsGroup,
       "refresh-cw",
@@ -500,7 +510,7 @@ export class Brain2GraphView extends ItemView {
     });
     this.backBtnEl.addEventListener("click", () => this.exitFocusMode());
 
-    // Compact 1-tap domain toggle on iPhone / narrow screens (Alle -> Arbeit -> Privat)
+    // Compact 1-tap domain toggle on iPhone / narrow screens (Arbeit -> Privat -> Alle)
     this.domainCycleBtnEl = this.createIconBtn(
       primaryRight,
       "layers",
@@ -513,16 +523,6 @@ export class Brain2GraphView extends ItemView {
       this.setDomainFilter(next);
     });
     this.updateDomainCycleIcon();
-
-    this.focusToggleBtnEl = this.createIconBtn(
-      primaryRight,
-      "panel-left",
-      "Fokus-Leiste (aktuelle Aufgaben) ein-/ausblenden",
-      { cls: this.showFocusPanel ? "is-active" : "" }
-    );
-    this.focusToggleBtnEl.addEventListener("click", () => {
-      this.setFocusPanelOpen(!this.showFocusPanel);
-    });
 
     this.optionsToggleBtnEl = this.createIconBtn(
       primaryRight,

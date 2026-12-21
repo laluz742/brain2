@@ -1,7 +1,7 @@
 {
   "id": "brain2",
   "name": "brain²",
-  "version": "0.9.16",
+  "version": "0.9.17",
   "minAppVersion": "1.5.0",
   "description": "Selbstsortierendes Second Brain: liest Notizen, Excalidraw-Skizzen, Fotos & Sprachnotizen und baut _brain/ (Karte.canvas, Fokus.md, Cluster).",
   "author": "laluz742",
