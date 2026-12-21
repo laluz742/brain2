@@ -532,4 +532,48 @@ describe("Brain2 Core Engine", () => {
     expect(isBrainGeneratedMarkdown("---\nbrain_generated: true\ncluster_id: c1\n---\n# Test")).toBe(true);
     expect(isBrainGeneratedMarkdown("---\ntags: [vevin]\n---\n# Echte Notiz")).toBe(false);
   });
+
+  it("inherits work/personal domain for files in Attachments/ and keeps unreferenced attachments neutral", async () => {
+    const { buildAttachmentDomainMap, classifyDomainBucket, extractLinksAndBreadcrumbs } =
+      await import("../src/engine");
+    const now = Date.parse("2026-12-21T12:00:00Z");
+
+    const allPaths = [
+      "ZWP/AI/Vevin/Activitdy Dock/Plan.md",
+      "Privat/Urlaub.md",
+      "Attachments/Activity_Dock.png",
+      "Attachments/Urlaub_Karte.jpg",
+      "Attachments/Orphan_Shot.png",
+    ];
+    const workLinks = extractLinksAndBreadcrumbs("Siehe ![[Activity_Dock.png]]", allPaths).explicitLinks;
+    expect(workLinks).toEqual(["Attachments/Activity_Dock.png"]);
+
+    const mk = (path: string, explicitLinks: string[] = []): IndexedNote => ({
+      path,
+      kind: path.endsWith(".md") ? "note" : "image",
+      mtime: now,
+      contentHash: path,
+      title: path,
+      summary: path,
+      transcriptOrOcr: null,
+      entities: [],
+      tasks: [],
+      explicitLinks,
+      embedding: [1, 0],
+      processedAt: now,
+    });
+
+    const notes = [
+      mk("ZWP/AI/Vevin/Activitdy Dock/Plan.md", workLinks),
+      mk("Privat/Urlaub.md", ["Attachments/Urlaub_Karte.jpg"]),
+      mk("Attachments/Activity_Dock.png"),
+      mk("Attachments/Urlaub_Karte.jpg"),
+      mk("Attachments/Orphan_Shot.png"),
+    ];
+
+    const attMap = buildAttachmentDomainMap(notes, ["ZWP", "precise"], "Attachments");
+    expect(classifyDomainBucket("Attachments/Activity_Dock.png", ["ZWP", "precise"], "Attachments", attMap)).toBe("work");
+    expect(classifyDomainBucket("Attachments/Urlaub_Karte.jpg", ["ZWP", "precise"], "Attachments", attMap)).toBe("personal");
+    expect(classifyDomainBucket("Attachments/Orphan_Shot.png", ["ZWP", "precise"], "Attachments", attMap)).toBe("neutral");
+  });
 });

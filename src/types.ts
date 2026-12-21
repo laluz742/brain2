@@ -93,6 +93,7 @@ export interface BrainSettings {
   openaiEmbeddingModel: string;
   brainFolder: string;
   inboxFolder: string;
+  attachmentsFolder: string;
   autoSortInbox: boolean;
   autoProcess: boolean;
   quietDelaySeconds: number;
@@ -139,6 +140,7 @@ export const DEFAULT_SETTINGS: BrainSettings = {
   openaiEmbeddingModel: "text-embedding-3-small",
   brainFolder: "_brain",
   inboxFolder: "@inbox",
+  attachmentsFolder: "",
   autoSortInbox: true,
   autoProcess: true,
   quietDelaySeconds: 20,

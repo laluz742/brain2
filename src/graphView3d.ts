@@ -7,6 +7,7 @@ import {
   MESH_REFERENCE,
   MESH_TASK,
 } from "./geometry3d";
+import { buildAttachmentDomainMap, isAttachmentPath } from "./engine";
 import { buildTaskSubgraph, buildTopicSubgraph, computeNoteProminence } from "./graph";
 import type Brain2Plugin from "./main";
 import { computeTaskEffectivePriority, formatPriorityLabel } from "./tasks";
@@ -158,10 +159,17 @@ export function matchesDomainScope(
   notePath: string,
   scope: DomainScope,
   workFolders: string[] = ["ZWP", "precise"],
-  brainFolder = "_brain"
+  brainFolder = "_brain",
+  attachmentsFolder = "",
+  attachmentDomains?: Map<string, "work" | "personal" | "neutral">
 ): boolean {
   if (scope === "all") return true;
   if (isNeutralUnsortedPath(notePath)) return false;
+  if (attachmentsFolder && isAttachmentPath(notePath, attachmentsFolder)) {
+    const attDomain = attachmentDomains?.get(notePath) ?? "neutral";
+    if (attDomain === "neutral") return false;
+    return scope === attDomain;
+  }
   const inPrivatBucket = isPrivatBucketPath(notePath, workFolders, brainFolder);
   return scope === "personal" ? inPrivatBucket : !inPrivatBucket;
 }
@@ -341,13 +349,34 @@ export class Brain2GraphView extends ItemView {
     requestAnimationFrame(() => this.resizeCanvas());
   }
 
+  private attachmentDomainCacheKey = "";
+  private attachmentDomainCache = new Map<string, "work" | "personal" | "neutral">();
+
+  private getAttachmentDomainMap(): Map<string, "work" | "personal" | "neutral"> {
+    const workFolders = this.plugin.data.settings.workFolders ?? ["ZWP", "precise"];
+    const attFolder = this.plugin.getEffectiveAttachmentsFolder();
+    const notes = Object.values(this.plugin.data.notes);
+    const key = `${attFolder}|${workFolders.join(",")}|${notes.length}|${this.plugin.data.lastClusteredAt}`;
+    if (key !== this.attachmentDomainCacheKey) {
+      this.attachmentDomainCache = buildAttachmentDomainMap(notes, workFolders, attFolder);
+      this.attachmentDomainCacheKey = key;
+    }
+    return this.attachmentDomainCache;
+  }
+
   private matchesDomainPath(notePath: string): boolean {
     if (this.domainFilter === "all") return true;
-    if (isNeutralUnsortedPath(notePath)) return false;
     const workFolders = this.plugin.data.settings.workFolders ?? ["ZWP", "precise"];
     const brainFolder = this.plugin.data.settings.brainFolder || "_brain";
-    const inPrivatBucket = isPrivatBucketPath(notePath, workFolders, brainFolder);
-    return this.domainFilter === "personal" ? inPrivatBucket : !inPrivatBucket;
+    const attFolder = this.plugin.getEffectiveAttachmentsFolder();
+    return matchesDomainScope(
+      notePath,
+      this.domainFilter,
+      workFolders,
+      brainFolder,
+      attFolder,
+      attFolder ? this.getAttachmentDomainMap() : undefined
+    );
   }
 
   private createIconBtn(
@@ -927,6 +956,14 @@ export class Brain2GraphView extends ItemView {
 
     const workFolders = this.plugin.data.settings.workFolders ?? ["ZWP", "precise"];
     const brainFolder = this.plugin.data.settings.brainFolder || "_brain";
+    const attFolder = this.plugin.getEffectiveAttachmentsFolder();
+    const attDomains = attFolder ? this.getAttachmentDomainMap() : undefined;
+    const isPathPersonalStyled = (p: string): boolean => {
+      if (attFolder && isAttachmentPath(p, attFolder)) {
+        return attDomains?.get(p) === "personal";
+      }
+      return isPersonalNotePath(p, workFolders, brainFolder);
+    };
     const totalC = Math.max(1, visibleClusters.length);
     visibleClusters.forEach((c, idx) => {
       const isClusterArchived =
@@ -936,7 +973,7 @@ export class Brain2GraphView extends ItemView {
       const domainPaths = c.notePaths.filter((p) => this.matchesDomainPath(p));
       let personalNoteCount = 0;
       for (const p of domainPaths) {
-        if (isPersonalNotePath(p, workFolders, brainFolder)) {
+        if (isPathPersonalStyled(p)) {
           personalNoteCount++;
         }
       }
@@ -1377,7 +1414,7 @@ export class Brain2GraphView extends ItemView {
               .filter((e) => !e.task.done);
 
       const isBridge = activeCluster !== null && cid !== activeCluster.id;
-      const isPersonalNote = isPersonalNotePath(note.path, workFolders, brainFolder);
+      const isPersonalNote = isPathPersonalStyled(note.path);
       const noteFocusScore = isNoteArch
         ? 0.05
         : isNoteRef
@@ -2226,49 +2263,67 @@ export class Brain2GraphView extends ItemView {
       const showInTaskSubgraph = this.graphMode === "task" || this.graphMode === "topic";
       const showInSearch = Boolean(this.searchQuery && isMatch);
       const showInAllMode = this.graphMode === "all" && node.kind === "note" && !node.archived;
+      const showLargeTaskDiamond =
+        node.kind === "task" &&
+        !node.archived &&
+        (this.graphMode === "cluster" || this.graphMode === "all") &&
+        sr >= 11;
 
       if (
         !showInOverview &&
         !showInClusterFocus &&
         !showInTaskSubgraph &&
         !showInSearch &&
-        !showInAllMode
+        !showInAllMode &&
+        !showLargeTaskDiamond
       ) {
         continue;
       }
 
       // In Gesamtnetz at medium/far distance, show concise Top-Tags instead of full titles!
       const useShortTags =
-        this.graphMode === "all" && !this.searchQuery && this.distance >= 380 && Boolean(node.shortTagLabel);
+        this.graphMode === "all" &&
+        node.kind !== "task" &&
+        !this.searchQuery &&
+        this.distance >= 380 &&
+        Boolean(node.shortTagLabel);
       const rawLabel = useShortTags ? node.shortTagLabel! : node.title;
-      const label = rawLabel.length > 30 ? `${rawLabel.slice(0, 29)}…` : rawLabel;
+      const maxLen = showLargeTaskDiamond ? 26 : 30;
+      const label = rawLabel.length > maxLen ? `${rawLabel.slice(0, maxLen - 1)}…` : rawLabel;
 
       ctx.save();
       ctx.font =
         node.kind === "cluster" || (this.graphMode === "task" && node.kind === "task")
           ? "600 13px sans-serif"
-          : useShortTags
-            ? "11px sans-serif"
-            : "12px sans-serif";
+          : showLargeTaskDiamond
+            ? "500 11px sans-serif"
+            : useShortTags
+              ? "11px sans-serif"
+              : "12px sans-serif";
       ctx.textAlign = "center";
       const w = ctx.measureText(label).width;
-      const ly = sy + sr + 15;
+      const ly = sy + sr + (showLargeTaskDiamond ? 13 : 15);
 
       if (canPlace(sx, ly, w, 15)) {
         const dFade = depthAlpha(depth);
+        const taskSizeFade = showLargeTaskDiamond ? Math.min(1, (sr - 10) / 6) : 1;
         ctx.globalAlpha = node.archived
           ? Math.min(0.28, dFade * 0.32)
-          : node.tier === "dormant"
-            ? dFade * 0.55
-            : useShortTags
-              ? dFade * 0.78
-              : dFade * 0.94;
+          : showLargeTaskDiamond
+            ? dFade * 0.88 * taskSizeFade
+            : node.tier === "dormant"
+              ? dFade * 0.55
+              : useShortTags
+                ? dFade * 0.78
+                : dFade * 0.94;
         ctx.fillStyle =
           node.kind === "cluster"
             ? node.clusterColor
-            : useShortTags
-              ? mutedColor
-              : textColor;
+            : showLargeTaskDiamond
+              ? "#f8d7e8"
+              : useShortTags
+                ? mutedColor
+                : textColor;
         ctx.fillText(label, sx, ly);
 
         if (node.kind === "cluster" && node.subtitle) {

@@ -200,6 +200,24 @@ export class Brain2SettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Anhänge-Ordner (Attachments)")
+      .setDesc(
+        "Ordner für Bilder, PDFs & Excalidraw-Anhänge (leer = automatisch aus Obsidian-Einstellungen, sonst z. B. Attachments). Anhänge erben die Domäne (Arbeit/Privat) der Notiz, die sie einbettet – lose Anhänge landen nicht mehr fälschlich in Privat."
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder(this.plugin.getEffectiveAttachmentsFolder() || "Attachments")
+          .setValue(this.plugin.data.settings.attachmentsFolder || "")
+          .onChange(async (value) => {
+            this.plugin.data.settings.attachmentsFolder = value
+              .replace(/\\/g, "/")
+              .replace(/^(\.\/|\/)+|\/+$/g, "")
+              .trim();
+            await this.plugin.saveBrainData();
+          })
+      );
+
+    new Setting(containerEl)
       .setName("Inbox automatisch einsortieren")
       .setDesc(
         "Sortiert Dateien ausschließlich aus deinem Inbox-Ordner dynamisch in passende bestehende Ordner deines Vaults. Bei Unsicherheit bleibt die Datei sicher in der Inbox; neue Ordner werden nie eigenmächtig erfunden."

@@ -43,6 +43,7 @@ export interface VaultBridge {
   deleteBrainFile(path: string): Promise<void>;
   listBrainClusterFiles(clusterDir: string): string[];
   moveInboxFile?(fromPath: string, toPath: string): Promise<string | null>;
+  getAttachmentsFolder?(): string;
 }
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
@@ -175,10 +176,12 @@ export function extractLinksAndBreadcrumbs(
 
     const hit = allNotePaths.find((p) => {
       const lower = p.toLowerCase();
-      const baseNoExt = lower.split("/").pop()?.replace(/\.excalidraw\.md$|\.md$/i, "") ?? "";
+      const baseName = lower.split("/").pop() ?? "";
+      const baseNoExt = baseName.replace(/\.excalidraw\.md$|\.md$/i, "");
       return (
         lower === normalized ||
         lower === `${normalized}.md` ||
+        baseName === normalized ||
         baseNoExt === normalized
       );
     });
@@ -207,13 +210,77 @@ function extractExcalidrawPlainText(markdown: string): string {
     .trim();
 }
 
+export function isAttachmentPath(notePath: string, attachmentsFolder = "Attachments"): boolean {
+  const cleanAtt = (attachmentsFolder || "")
+    .replace(/\\/g, "/")
+    .replace(/^(\.\/|\/)+|\/+$/g, "")
+    .trim()
+    .toLowerCase();
+  if (!cleanAtt || cleanAtt === ".") return false;
+  const lower = notePath.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+  return lower === cleanAtt || lower.startsWith(`${cleanAtt}/`);
+}
+
+/**
+ * Resolves the domain ("work" | "personal" | "neutral") for files stored inside the
+ * configured Attachments folder by inheriting the domain of the notes that link/embed them.
+ * Unreferenced attachments stay "neutral" so work screenshots never leak into Privat.
+ */
+export function buildAttachmentDomainMap(
+  notes: Iterable<IndexedNote>,
+  workFolders: string[] = ["ZWP", "precise"],
+  attachmentsFolder = "Attachments"
+): Map<string, "work" | "personal" | "neutral"> {
+  const map = new Map<string, "work" | "personal" | "neutral">();
+  const cleanAtt = (attachmentsFolder || "")
+    .replace(/\\/g, "/")
+    .replace(/^(\.\/|\/)+|\/+$/g, "")
+    .trim();
+  if (!cleanAtt || cleanAtt === ".") return map;
+
+  const refDomains = new Map<string, Set<"work" | "personal">>();
+  const allNotes = Array.from(notes);
+  for (const n of allNotes) {
+    if (isAttachmentPath(n.path, cleanAtt)) continue;
+    const ownerDomain = classifyDomainBucket(n.path, workFolders);
+    if (ownerDomain === "neutral") continue;
+    for (const target of n.explicitLinks ?? []) {
+      if (!isAttachmentPath(target, cleanAtt)) continue;
+      let set = refDomains.get(target);
+      if (!set) {
+        set = new Set();
+        refDomains.set(target, set);
+      }
+      set.add(ownerDomain);
+    }
+  }
+
+  for (const n of allNotes) {
+    if (!isAttachmentPath(n.path, cleanAtt)) continue;
+    const domains = refDomains.get(n.path);
+    if (domains?.has("work")) {
+      map.set(n.path, "work");
+    } else if (domains?.has("personal")) {
+      map.set(n.path, "personal");
+    } else {
+      map.set(n.path, "neutral");
+    }
+  }
+  return map;
+}
+
 export function classifyDomainBucket(
   notePath: string,
-  workFolders: string[] = ["ZWP", "precise"]
+  workFolders: string[] = ["ZWP", "precise"],
+  attachmentsFolder = "",
+  attachmentDomains?: Map<string, "work" | "personal" | "neutral">
 ): "work" | "personal" | "neutral" {
   const lower = notePath.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
   if (lower === "clippings" || lower.startsWith("clippings/")) {
     return "neutral";
+  }
+  if (attachmentsFolder && isAttachmentPath(notePath, attachmentsFolder)) {
+    return attachmentDomains?.get(notePath) ?? "neutral";
   }
   if (lower === "precise" || lower.startsWith("precise/")) {
     return "personal";
@@ -380,9 +447,20 @@ export class BrainEngine {
     this.data.queue = remainingQueue;
 
     const workFolders = this.data.settings.workFolders ?? ["ZWP", "precise"];
+    const attachmentsFolder =
+      (this.data.settings.attachmentsFolder || "").trim() ||
+      this.vault.getAttachmentsFolder?.() ||
+      "Attachments";
+    const attachmentDomains = buildAttachmentDomainMap(
+      Object.values(this.data.notes),
+      workFolders,
+      attachmentsFolder
+    );
     const hasMixedDomainCluster = this.data.clusters.some((c) => {
       const buckets = new Set(
-        c.notePaths.map((p) => classifyDomainBucket(p, workFolders))
+        c.notePaths.map((p) =>
+          classifyDomainBucket(p, workFolders, attachmentsFolder, attachmentDomains)
+        )
       );
       return buckets.size > 1;
     });
@@ -577,13 +655,20 @@ export class BrainEngine {
     );
 
     const workFolders = this.data.settings.workFolders ?? ["ZWP", "precise"];
+    const attachmentsFolder =
+      (this.data.settings.attachmentsFolder || "").trim() ||
+      this.vault.getAttachmentsFolder?.() ||
+      "Attachments";
+    const attachmentDomains = buildAttachmentDomainMap(notes, workFolders, attachmentsFolder);
     const bucketedNotes: Record<"work" | "personal" | "neutral", IndexedNote[]> = {
       work: [],
       personal: [],
       neutral: [],
     };
     for (const n of notes) {
-      bucketedNotes[classifyDomainBucket(n.path, workFolders)].push(n);
+      bucketedNotes[
+        classifyDomainBucket(n.path, workFolders, attachmentsFolder, attachmentDomains)
+      ].push(n);
     }
 
     const communities = new Map<string, string[]>();

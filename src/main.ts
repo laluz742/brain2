@@ -7,7 +7,7 @@ import {
   normalizePath,
   requestUrl,
 } from "obsidian";
-import { BrainEngine, VaultBridge, VaultFileInfo } from "./engine";
+import { BrainEngine, buildAttachmentDomainMap, VaultBridge, VaultFileInfo } from "./engine";
 import { BRAIN2_GRAPH_VIEW_TYPE, Brain2GraphView, matchesDomainScope } from "./graphView3d";
 import { buildAufgabenMarkdown, buildHeuteMarkdown } from "./markdown";
 import { createProvider } from "./providers";
@@ -399,7 +399,33 @@ export default class Brain2Plugin extends Plugin {
         await this.app.fileManager.renameFile(srcFile, dstNorm);
         return dstNorm;
       },
+      getAttachmentsFolder: (): string => this.getEffectiveAttachmentsFolder(),
     };
+  }
+
+  getEffectiveAttachmentsFolder(): string {
+    const configured = (this.data.settings.attachmentsFolder || "")
+      .replace(/\\/g, "/")
+      .replace(/^(\.\/|\/)+|\/+$/g, "")
+      .trim();
+    if (configured && configured !== ".") return configured;
+
+    try {
+      const vaultWithConfig = this.app.vault as unknown as {
+        getConfig?: (key: string) => unknown;
+      };
+      const rawObsidian = vaultWithConfig.getConfig?.("attachmentFolderPath");
+      if (typeof rawObsidian === "string") {
+        const cleaned = rawObsidian
+          .replace(/\\/g, "/")
+          .replace(/^(\.\/|\/)+|\/+$/g, "")
+          .trim();
+        if (cleaned && cleaned !== ".") return cleaned;
+      }
+    } catch {
+      // ignore if Obsidian config unavailable
+    }
+    return "Attachments";
   }
 
   private confirmFullRebuild(): Promise<boolean> {
@@ -704,6 +730,12 @@ export default class Brain2Plugin extends Plugin {
     const lastMonday0400 = getMostRecentMonday0400Ms(Date.now());
     const workFolders = this.data.settings.workFolders ?? ["ZWP", "precise"];
     const brainFolder = this.data.settings.brainFolder || "_brain";
+    const attFolder = this.getEffectiveAttachmentsFolder();
+    const attDomains = buildAttachmentDomainMap(
+      Object.values(this.data.notes),
+      workFolders,
+      attFolder
+    );
 
     for (const scope of ["work", "personal"] as const) {
       const existing = this.getSynthesisForDomain(scope);
@@ -712,7 +744,7 @@ export default class Brain2Plugin extends Plugin {
       const domainNotesCount = Object.values(this.data.notes).filter(
         (n) =>
           !this.isNoteArchived(n.path) &&
-          matchesDomainScope(n.path, scope, workFolders, brainFolder)
+          matchesDomainScope(n.path, scope, workFolders, brainFolder, attFolder, attDomains)
       ).length;
       if (domainNotesCount < 2) continue;
 
@@ -738,6 +770,12 @@ export default class Brain2Plugin extends Plugin {
       const cutoff = nowMs - 14 * 24 * 60 * 60 * 1000;
       const workFolders = this.data.settings.workFolders ?? ["ZWP", "precise"];
       const brainFolder = this.data.settings.brainFolder || "_brain";
+      const attFolder = this.getEffectiveAttachmentsFolder();
+      const attDomains = buildAttachmentDomainMap(
+        Object.values(this.data.notes),
+        workFolders,
+        attFolder
+      );
       const scopeLabel =
         scope === "work" ? "Arbeit" : scope === "personal" ? "Privat" : "Alle Bereiche";
 
@@ -745,7 +783,7 @@ export default class Brain2Plugin extends Plugin {
         .filter(
           (n) =>
             !this.isNoteArchived(n.path) &&
-            matchesDomainScope(n.path, scope, workFolders, brainFolder)
+            matchesDomainScope(n.path, scope, workFolders, brainFolder, attFolder, attDomains)
         )
         .sort((a, b) => b.mtime - a.mtime);
 
