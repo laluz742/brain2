@@ -268,4 +268,26 @@ describe("Brain2 Core Engine", () => {
     expect(sub.innerRing.some((r) => r.path === "linked.md" && r.isManual)).toBe(true);
     expect(sub.innerRing.some((r) => r.path === "tagmatch.md")).toBe(true);
   });
+
+  it("combines explicit priority and due date into a rising internal effectivePriority", async () => {
+    const { computeTaskEffectivePriority, parseMarkdownTasks } = await import("../src/tasks");
+    const parsed = parseMarkdownTasks(
+      "- [ ] Wichtiges Thema #revit prio:hoch 📅 2026-12-25\n- [ ] Kleinkram #low 📅 2026-12-25",
+      "ZWP/Plan.md"
+    );
+    expect(parsed[0].priority).toBe("high");
+    expect(parsed[1].priority).toBe("low");
+
+    const dayFar = Date.parse("2026-12-10T12:00:00Z");
+    const dayNear = Date.parse("2026-12-24T12:00:00Z");
+    const dayDue = Date.parse("2026-12-25T12:00:00Z");
+
+    const farScore = computeTaskEffectivePriority(parsed[1], dayFar).score;
+    const nearScore = computeTaskEffectivePriority(parsed[1], dayNear).score;
+    const dueScore = computeTaskEffectivePriority(parsed[1], dayDue).score;
+
+    expect(nearScore).toBeGreaterThan(farScore);
+    expect(dueScore).toBeGreaterThan(nearScore);
+    expect(computeTaskEffectivePriority(parsed[0], dayNear).score).toBeGreaterThan(nearScore);
+  });
 });

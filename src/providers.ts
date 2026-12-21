@@ -42,7 +42,7 @@ function buildExtractionPrompt(input: ExtractInput): string {
     '  "summary": "1-2 knappe Sätze auf Deutsch.",',
     '  "transcriptOrOcr": "Erkannter Text / Beschreibung / Transkript oder null bei reinem Text",',
     '  "entities": ["Begriff 1", "Person 1"],',
-    '  "tasks": [{ "text": "Aufgabe", "dueDate": "YYYY-MM-DD oder null", "done": false, "tags": ["thema"], "project": "Projektname oder null" }]',
+    '  "tasks": [{ "text": "Aufgabe", "dueDate": "YYYY-MM-DD oder null", "done": false, "priority": "high|medium|low", "tags": ["thema"], "project": "Projektname oder null" }]',
     "}",
   ].join("\n");
 }
@@ -80,6 +80,10 @@ function normalizeExtraction(raw: Partial<ExtractionResult>, fallbackPath: strin
                 ? t.dueDate.trim()
                 : null,
             done: Boolean(t.done),
+            priority:
+              t.priority === "high" || t.priority === "low" || t.priority === "medium"
+                ? t.priority
+                : "medium",
             tags: Array.isArray(t.tags)
               ? t.tags
                   .filter((tag): tag is string => typeof tag === "string" && tag.trim().length > 0)

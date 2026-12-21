@@ -1,6 +1,71 @@
-import { ExtractedTask } from "./types";
+import { ExtractedTask, TaskPriority } from "./types";
 
 const IGNORED_META_TAGS = new Set(["task", "todo", "aufgabe"]);
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface EffectivePriorityResult {
+  score: number; // 0..100 (higher = more urgent/important)
+  basePriority: TaskPriority;
+  daysLeft: number | null;
+  level: "critical" | "high" | "medium" | "low";
+}
+
+/**
+ * Computes the dynamic internal priority (0..100) by combining explicit base priority
+ * with a smooth time-pressure curve as the due date approaches (or passes).
+ *
+ * Base scores: high=65, medium=40, low=20
+ * Deadline boost:
+ *   - Overdue: +45 (+2 per overdue day)
+ *   - Today (0d): +40
+ *   - Tomorrow (1d): +34
+ *   - Future (2+d): smooth exponential rise 32 * exp(-daysLeft / 5.5)
+ */
+export function computeTaskEffectivePriority(
+  task: Pick<ExtractedTask, "priority" | "dueDate" | "done">,
+  nowMs: number = Date.now()
+): EffectivePriorityResult {
+  const basePriority: TaskPriority = task.priority ?? "medium";
+  if (task.done) {
+    return { score: 0, basePriority, daysLeft: null, level: "low" };
+  }
+
+  const baseScore =
+    basePriority === "high" ? 65 : basePriority === "low" ? 20 : 40;
+
+  let daysLeft: number | null = null;
+  let dueBoost = 0;
+
+  if (task.dueDate) {
+    const today = new Date(nowMs);
+    today.setHours(0, 0, 0, 0);
+    const dueMs = Date.parse(`${task.dueDate}T00:00:00`);
+    if (!Number.isNaN(dueMs)) {
+      daysLeft = Math.round((dueMs - today.getTime()) / DAY_MS);
+      if (daysLeft < 0) {
+        dueBoost = 45 + Math.min(15, Math.abs(daysLeft) * 2);
+      } else if (daysLeft === 0) {
+        dueBoost = 40;
+      } else if (daysLeft === 1) {
+        dueBoost = 34;
+      } else {
+        dueBoost = Math.round(32 * Math.exp(-daysLeft / 5.5));
+      }
+    }
+  }
+
+  const score = Math.min(100, Math.max(0, baseScore + dueBoost));
+  const level: EffectivePriorityResult["level"] =
+    score >= 80 ? "critical" : score >= 60 ? "high" : score >= 35 ? "medium" : "low";
+
+  return { score, basePriority, daysLeft, level };
+}
+
+export function formatPriorityLabel(p: TaskPriority | undefined): string {
+  if (p === "high") return "Hoch";
+  if (p === "low") return "Niedrig";
+  return "Mittel";
+}
 
 /**
  * Extracts frontmatter `project:` (or `projekt:`) if present.
@@ -15,7 +80,6 @@ export function extractFrontmatterProject(markdown: string): string | null {
 
 /**
  * Infers a default project name from the note's top-level folder (if not root).
- * Example: "Operon/Meeting.md" -> "Operon", "ZWP/Verteiler.md" -> "ZWP".
  */
 export function inferProjectFromPath(path: string): string | null {
   const parts = path.split("/").filter(Boolean);
@@ -27,11 +91,10 @@ export function inferProjectFromPath(path: string): string | null {
 
 /**
  * Deterministically parses Markdown tasks (`- [ ] ...` / `- [x] ...`) with:
- * - `#tags` for topics (e.g. `#revit`, `#elektro`, `#budget`)
- * - project via `projekt:Name` / `project:Name`, `#projekt/Name` / `#p/Name`,
- *   frontmatter `project:`, or top-level folder
+ * - explicit priority (`⏫`, `🔺`, `prio:hoch`, `#high`, `#p1`, `!1`, `🔼`/`prio:mittel`, `🔽`/`prio:niedrig`/`#low`/`#p3`)
+ * - `#tags` for topics
+ * - project via `projekt:Name` / `project:Name`, `#projekt/Name` / `#p/Name`, frontmatter, or folder
  * - due date via `📅 YYYY-MM-DD`, `@YYYY-MM-DD`, `due:YYYY-MM-DD`, or bare `YYYY-MM-DD`
- * - exact `lineIndex` so Brain2 can toggle `- [ ]` <-> `- [x]` directly in the source note.
  */
 export function parseMarkdownTasks(markdown: string, notePath: string): ExtractedTask[] {
   const lines = markdown.split(/\r?\n/);
@@ -58,7 +121,27 @@ export function parseMarkdownTasks(markdown: string, notePath: string): Extracte
     const done = m[1].toLowerCase() === "x";
     let body = m[2].trim();
 
-    // 1. Extract explicit due date
+    // 1. Extract explicit priority
+    let priority: TaskPriority = "medium";
+    const prioExplicit = body.match(/(?:prio|priority):(hoch|high|mittel|medium|niedrig|low|1|2|3)\b/i);
+    if (prioExplicit) {
+      const val = prioExplicit[1].toLowerCase();
+      if (val === "hoch" || val === "high" || val === "1") priority = "high";
+      else if (val === "niedrig" || val === "low" || val === "3") priority = "low";
+      else priority = "medium";
+      body = body.replace(prioExplicit[0], " ");
+    } else if (/(?:⏫|🔺)|(?:\s|^)!1\b/u.test(body)) {
+      priority = "high";
+      body = body.replace(/(?:⏫|🔺)|(?:\s|^)!1\b/gu, " ");
+    } else if (/(?:🔽|⏬)|(?:\s|^)!3\b/u.test(body)) {
+      priority = "low";
+      body = body.replace(/(?:🔽|⏬)|(?:\s|^)!3\b/gu, " ");
+    } else if (/(?:🔼)|(?:\s|^)!2\b/u.test(body)) {
+      priority = "medium";
+      body = body.replace(/(?:🔼)|(?:\s|^)!2\b/gu, " ");
+    }
+
+    // 2. Extract explicit due date
     let dueDate: string | null = null;
     const dueMatch =
       body.match(/(?:📅|due:|@)\s*(\d{4}-\d{2}-\d{2})/i) ??
@@ -68,7 +151,7 @@ export function parseMarkdownTasks(markdown: string, notePath: string): Extracte
       body = body.replace(dueMatch[0], " ");
     }
 
-    // 2. Extract explicit project (`project:Atlas`, `projekt:Atlas`, `#projekt/Atlas`, `#p/Atlas`)
+    // 3. Extract explicit project
     let project: string | null = defaultProject;
     const explicitProjMatch = body.match(/(?:project|projekt):([^\s#]+)/i);
     if (explicitProjMatch) {
@@ -76,7 +159,7 @@ export function parseMarkdownTasks(markdown: string, notePath: string): Extracte
       body = body.replace(explicitProjMatch[0], " ");
     }
 
-    // 3. Extract #tags (topic tags; `#projekt/Name` or `#p/Name` sets project)
+    // 4. Extract #tags (and priority tags like #high/#p1/#low/#p3)
     const tags: string[] = [];
     const tagMatches = Array.from(body.matchAll(/(?:^|\s)#([a-zA-ZäöüÄÖÜß0-9_/-]+)/g));
     for (const tm of tagMatches) {
@@ -86,6 +169,22 @@ export function parseMarkdownTasks(markdown: string, notePath: string): Extracte
       const projTag = rawTag.match(/^(?:projekt|project|p)\/(.+)$/i);
       if (projTag) {
         project = projTag[1].trim();
+        body = body.replace(tm[0], " ");
+        continue;
+      }
+
+      if (lower === "high" || lower === "hoch" || lower === "p1") {
+        priority = "high";
+        body = body.replace(tm[0], " ");
+        continue;
+      }
+      if (lower === "medium" || lower === "mittel" || lower === "p2") {
+        priority = "medium";
+        body = body.replace(tm[0], " ");
+        continue;
+      }
+      if (lower === "low" || lower === "niedrig" || lower === "p3") {
+        priority = "low";
         body = body.replace(tm[0], " ");
         continue;
       }
@@ -103,6 +202,7 @@ export function parseMarkdownTasks(markdown: string, notePath: string): Extracte
       text: cleanText,
       dueDate,
       done,
+      priority,
       tags,
       project,
       lineIndex: i,
@@ -113,8 +213,7 @@ export function parseMarkdownTasks(markdown: string, notePath: string): Extracte
 }
 
 /**
- * Merges deterministically parsed Markdown tasks (which carry exact tags, project, and lineIndex)
- * with AI-extracted tasks (which may include relative due dates or implicit to-dos).
+ * Merges deterministically parsed Markdown tasks with AI-extracted tasks.
  */
 export function mergeTasks(
   parsed: ExtractedTask[],
@@ -123,6 +222,7 @@ export function mergeTasks(
 ): ExtractedTask[] {
   const result: ExtractedTask[] = parsed.map((t) => ({
     ...t,
+    priority: t.priority ?? "medium",
     project: t.project ?? fallbackProject,
   }));
 
@@ -136,7 +236,6 @@ export function mergeTasks(
     const aiNorm = norm(ai.text);
     if (!aiNorm) continue;
 
-    // If an AI task matches an already-parsed Markdown checkbox, enrich missing fields (e.g. relative dueDate)
     const existing = result.find((p) => {
       const pNorm = norm(p.text);
       return pNorm === aiNorm || pNorm.includes(aiNorm) || aiNorm.includes(pNorm);
@@ -145,6 +244,9 @@ export function mergeTasks(
     if (existing) {
       if (!existing.dueDate && ai.dueDate) existing.dueDate = ai.dueDate;
       if (!existing.project && ai.project) existing.project = ai.project;
+      if (existing.priority === "medium" && ai.priority && ai.priority !== "medium") {
+        existing.priority = ai.priority;
+      }
       for (const tag of ai.tags ?? []) {
         if (!existing.tags.includes(tag)) existing.tags.push(tag);
       }
@@ -153,6 +255,7 @@ export function mergeTasks(
         text: ai.text.trim(),
         dueDate: ai.dueDate ?? null,
         done: Boolean(ai.done),
+        priority: ai.priority ?? "medium",
         tags: Array.isArray(ai.tags) ? ai.tags : [],
         project: ai.project ?? fallbackProject,
       });
@@ -164,7 +267,6 @@ export function mergeTasks(
 
 /**
  * Toggles a specific task checkbox (`- [ ]` <-> `- [x]`) in raw Markdown text.
- * Returns the updated Markdown or null if the line could not be safely matched.
  */
 export function toggleTaskInMarkdown(
   markdown: string,
@@ -190,7 +292,6 @@ export function toggleTaskInMarkdown(
     return lines.join("\n");
   }
 
-  // Fallback: match by task text if line numbers shifted slightly
   const needle = task.text.toLowerCase().trim();
   for (let i = 0; i < lines.length; i++) {
     if (/^\s*[-*]\s+\[[ xX]\]/.test(lines[i]) && lines[i].toLowerCase().includes(needle)) {

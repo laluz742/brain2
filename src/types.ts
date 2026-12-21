@@ -6,10 +6,13 @@ export type NoteKind =
   | "image"
   | "audio";
 
+export type TaskPriority = "high" | "medium" | "low";
+
 export interface ExtractedTask {
   text: string;
   dueDate: string | null; // ISO YYYY-MM-DD or null
   done: boolean;
+  priority?: TaskPriority; // explicit user/AI priority (default: medium)
   tags: string[]; // #thema tags without leading '#'
   project: string | null; // explicit project or inferred from folder/frontmatter/cluster
   lineIndex?: number; // 0-based line index in source Markdown note for live check-off

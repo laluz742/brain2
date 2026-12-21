@@ -1,4 +1,5 @@
 import { computeNoteProminence } from "./graph";
+import { computeTaskEffectivePriority, formatPriorityLabel } from "./tasks";
 import { ClusterInfo, GraphEdge, IndexedNote } from "./types";
 
 export function sanitizeFilename(name: string): string {
@@ -50,11 +51,14 @@ export function buildFokusMarkdown(
     notePath: string;
     noteTitle: string;
     clusterName: string;
+    effScore: number;
+    prioLabel: string;
   }> = [];
 
   for (const note of notesByPath.values()) {
     for (const t of note.tasks) {
       if (t.done) continue;
+      const eff = computeTaskEffectivePriority(t, nowMs);
       openTasks.push({
         text: t.text,
         dueDate: t.dueDate,
@@ -63,14 +67,14 @@ export function buildFokusMarkdown(
         notePath: note.path,
         noteTitle: note.title,
         clusterName: clusterNameByPath.get(note.path) ?? "Ohne Cluster",
+        effScore: eff.score,
+        prioLabel: formatPriorityLabel(eff.basePriority),
       });
     }
   }
 
   openTasks.sort((a, b) => {
-    if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
-    if (a.dueDate) return -1;
-    if (b.dueDate) return 1;
+    if (b.effScore !== a.effScore) return b.effScore - a.effScore;
     return a.clusterName.localeCompare(b.clusterName);
   });
 
@@ -82,7 +86,7 @@ export function buildFokusMarkdown(
       const proj = t.project || t.clusterName;
       const tagStr = t.tags.length ? ` ${t.tags.map((g) => `#${g}`).join(" ")}` : "";
       lines.push(
-        `- [ ] ${t.text}${tagStr}${due} — _${proj}_ · [[${t.notePath}|${t.noteTitle}]]`
+        `- [ ] ${t.text}${tagStr}${due} · _${t.prioLabel} (${t.effScore})_ — _${proj}_ · [[${t.notePath}|${t.noteTitle}]]`
       );
     }
     lines.push("");

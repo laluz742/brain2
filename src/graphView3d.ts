@@ -1,7 +1,8 @@
 import { ItemView, WorkspaceLeaf } from "obsidian";
 import { buildTaskSubgraph, computeNoteProminence } from "./graph";
 import type Brain2Plugin from "./main";
-import { ClusterInfo, IndexedNote } from "./types";
+import { computeTaskEffectivePriority, formatPriorityLabel } from "./tasks";
+import { ClusterInfo, IndexedNote, TaskPriority } from "./types";
 
 export const BRAIN2_GRAPH_VIEW_TYPE = "brain2-3d-graph";
 
@@ -116,6 +117,7 @@ export class Brain2GraphView extends ItemView {
   private taskStatusFilter: "open" | "done" | "all" = "open";
   private taskProjectFilter = "all";
   private taskTagFilter = "all";
+  private taskPriorityFilter: "all" | TaskPriority = "all";
 
   private simNodes: SimNode[] = [];
   private simClusters: SimCluster[] = [];
@@ -877,6 +879,7 @@ export class Brain2GraphView extends ItemView {
       for (const p of c.notePaths) clusterNameByPath.set(p, c.name);
     }
 
+    const nowMs = Date.now();
     const openTasks: Array<{
       notePath: string;
       noteTitle: string;
@@ -885,12 +888,16 @@ export class Brain2GraphView extends ItemView {
       dueDate: string | null;
       project: string;
       mtime: number;
+      effScore: number;
+      effLevel: "critical" | "high" | "medium" | "low";
+      basePriority: TaskPriority;
     }> = [];
 
     for (const note of Object.values(this.plugin.data.notes)) {
       const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
       note.tasks.forEach((t, idx) => {
         if (t.done) return;
+        const eff = computeTaskEffectivePriority(t, nowMs);
         openTasks.push({
           notePath: note.path,
           noteTitle: note.title,
@@ -899,14 +906,15 @@ export class Brain2GraphView extends ItemView {
           dueDate: t.dueDate,
           project: t.project || clusterName,
           mtime: note.mtime,
+          effScore: eff.score,
+          effLevel: eff.level,
+          basePriority: eff.basePriority,
         });
       });
     }
 
     openTasks.sort((a, b) => {
-      if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
-      if (a.dueDate) return -1;
-      if (b.dueDate) return 1;
+      if (b.effScore !== a.effScore) return b.effScore - a.effScore;
       return b.mtime - a.mtime;
     });
 
@@ -941,8 +949,8 @@ export class Brain2GraphView extends ItemView {
       const body = item.createDiv({ cls: "brain2-focus-item-body" });
       body.createDiv({ cls: "brain2-focus-item-text", text: t.text });
       body.createDiv({
-        cls: "brain2-focus-item-meta",
-        text: `${t.project}${t.dueDate ? ` · 📅 ${t.dueDate}` : ""}`,
+        cls: `brain2-focus-item-meta ${t.effLevel === "critical" ? "is-critical" : ""}`,
+        text: `Prio ${t.effScore} · ${t.project}${t.dueDate ? ` · 📅 ${t.dueDate}` : ""}`,
       });
 
       item.addEventListener("click", () => {
@@ -1699,6 +1707,7 @@ export class Brain2GraphView extends ItemView {
       for (const p of c.notePaths) clusterNameByPath.set(p, c.name);
     }
 
+    const nowMs = Date.now();
     const allTasks: Array<{
       notePath: string;
       noteTitle: string;
@@ -1708,6 +1717,9 @@ export class Brain2GraphView extends ItemView {
       dueDate: string | null;
       tags: string[];
       project: string;
+      basePriority: TaskPriority;
+      effScore: number;
+      effLevel: "critical" | "high" | "medium" | "low";
     }> = [];
 
     const projectsSet = new Set<string>();
@@ -1718,6 +1730,7 @@ export class Brain2GraphView extends ItemView {
       note.tasks.forEach((t, idx) => {
         const project = t.project || clusterName;
         const tags = t.tags ?? [];
+        const eff = computeTaskEffectivePriority(t, nowMs);
         projectsSet.add(project);
         for (const tag of tags) tagsSet.add(tag);
         allTasks.push({
@@ -1729,6 +1742,9 @@ export class Brain2GraphView extends ItemView {
           dueDate: t.dueDate,
           tags,
           project,
+          basePriority: eff.basePriority,
+          effScore: eff.score,
+          effLevel: eff.level,
         });
       });
     }
@@ -1754,6 +1770,23 @@ export class Brain2GraphView extends ItemView {
     });
 
     const selectGroup = filterBar.createDiv({ cls: "brain2-toolbar-group" });
+
+    const prioSelect = selectGroup.createEl("select", { cls: "brain2-select" });
+    (
+      [
+        ["all", "Alle Prios"],
+        ["high", "Prio: Hoch"],
+        ["medium", "Prio: Mittel"],
+        ["low", "Prio: Niedrig"],
+      ] as const
+    ).forEach(([val, label]) => {
+      const opt = prioSelect.createEl("option", { value: val, text: label });
+      if (this.taskPriorityFilter === val) opt.selected = true;
+    });
+    prioSelect.addEventListener("change", () => {
+      this.taskPriorityFilter = prioSelect.value as "all" | TaskPriority;
+      this.renderTasksView();
+    });
 
     const projSelect = selectGroup.createEl("select", { cls: "brain2-select" });
     projSelect.createEl("option", { value: "all", text: "Alle Projekte" });
@@ -1784,6 +1817,7 @@ export class Brain2GraphView extends ItemView {
     const filtered = allTasks.filter((t) => {
       if (this.taskStatusFilter === "open" && t.done) return false;
       if (this.taskStatusFilter === "done" && !t.done) return false;
+      if (this.taskPriorityFilter !== "all" && t.basePriority !== this.taskPriorityFilter) return false;
       if (this.taskProjectFilter !== "all" && t.project !== this.taskProjectFilter) return false;
       if (this.taskTagFilter !== "all" && !t.tags.includes(this.taskTagFilter)) return false;
       return true;
@@ -1791,9 +1825,8 @@ export class Brain2GraphView extends ItemView {
 
     filtered.sort((a, b) => {
       if (a.done !== b.done) return a.done ? 1 : -1;
+      if (b.effScore !== a.effScore) return b.effScore - a.effScore;
       if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
-      if (a.dueDate) return -1;
-      if (b.dueDate) return 1;
       return a.project.localeCompare(b.project);
     });
 
@@ -1802,7 +1835,7 @@ export class Brain2GraphView extends ItemView {
     if (filtered.length === 0) {
       listWrap.createDiv({
         cls: "brain2-tasks-empty",
-        text: "Keine Aufgaben für diesen Filter. Format in Notizen: - [ ] Aufgabe #thema projekt:Name 📅 2026-12-24",
+        text: "Keine Aufgaben für diesen Filter. Format: - [ ] Aufgabe #thema prio:hoch projekt:Name 📅 2026-12-24",
       });
       return;
     }
@@ -1820,6 +1853,13 @@ export class Brain2GraphView extends ItemView {
       body.createDiv({ cls: "brain2-task-text", text: t.text });
 
       const meta = body.createDiv({ cls: "brain2-meta-pills" });
+      if (!t.done) {
+        const effPill = meta.createSpan({
+          cls: `brain2-meta-pill brain2-prio-pill is-${t.effLevel}`,
+          text: `${formatPriorityLabel(t.basePriority)} · ${t.effScore}`,
+        });
+        effPill.title = "Basis-Prio · errechnete interne Prio (steigt automatisch bis zum Fälligkeitstag)";
+      }
       meta.createSpan({ cls: "brain2-meta-pill brain2-proj-pill", text: t.project });
       for (const g of t.tags) {
         const tagPill = meta.createSpan({ cls: "brain2-meta-pill brain2-tag-pill", text: `#${g}` });

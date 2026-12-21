@@ -1,3 +1,4 @@
+import { computeTaskEffectivePriority } from "./tasks";
 import {
   ClusterInfo,
   ExtractedTask,
@@ -238,33 +239,22 @@ export function computeNoteProminence(note: IndexedNote, nowMs: number): Promine
   const ageDays = Math.max(0, (nowMs - note.mtime) / DAY_MS);
   const recency = Math.max(0.12, Math.exp(-ageDays / 14));
 
-  const todayMidnight = new Date(nowMs);
-  todayMidnight.setHours(0, 0, 0, 0);
-  const todayMs = todayMidnight.getTime();
-
   let nearestDueDays: number | null = null;
+  let maxTaskUrgency = 0;
+
   for (const task of note.tasks) {
-    if (task.done || !task.dueDate) continue;
-    const parsed = Date.parse(`${task.dueDate}T00:00:00`);
-    if (Number.isNaN(parsed)) continue;
-    const diffDays = Math.round((parsed - todayMs) / DAY_MS);
-    if (nearestDueDays === null || diffDays < nearestDueDays) {
-      nearestDueDays = diffDays;
+    if (task.done) continue;
+    const eff = computeTaskEffectivePriority(task, nowMs);
+    const normalized = eff.score / 100;
+    if (normalized > maxTaskUrgency) maxTaskUrgency = normalized;
+    if (eff.daysLeft !== null && (nearestDueDays === null || eff.daysLeft < nearestDueDays)) {
+      nearestDueDays = eff.daysLeft;
     }
   }
 
-  let urgency = 0;
-  if (nearestDueDays !== null) {
-    if (nearestDueDays <= 1) urgency = 1.0;
-    else if (nearestDueDays <= 3) urgency = 0.82;
-    else if (nearestDueDays <= 7) urgency = 0.58;
-    else if (nearestDueDays <= 14) urgency = 0.38;
-    else urgency = 0.22;
-  }
-
-  const score = Math.min(1, Math.max(recency * 0.72, urgency));
+  const score = Math.min(1, Math.max(recency * 0.72, maxTaskUrgency));
   const tier: ProminenceInfo["tier"] =
-    urgency >= 0.75 ? "urgent" : score >= 0.45 ? "active" : "dormant";
+    maxTaskUrgency >= 0.74 ? "urgent" : score >= 0.45 ? "active" : "dormant";
 
   return { score, tier, nearestDueDays };
 }
