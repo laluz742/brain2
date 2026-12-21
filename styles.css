@@ -65,9 +65,40 @@
   cursor: pointer;
 }
 
+.brain2-icon-btn,
+.brain2-icon-label-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  line-height: 1;
+}
+
+.brain2-icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.brain2-icon-label-btn {
+  height: 28px;
+  padding: 0 9px;
+}
+
+.brain2-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.brain2-btn-icon svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.85;
+}
+
 .brain2-options-toggle {
-  min-width: 30px;
-  padding: 4px 8px;
+  min-width: 28px;
 }
 
 .brain2-domain-group {
@@ -81,7 +112,9 @@
 }
 
 .brain2-domain-group .brain2-btn {
-  padding: 3px 8px;
+  width: 26px;
+  height: 24px;
+  padding: 0;
   border: none;
   background: transparent;
 }
@@ -673,6 +706,10 @@
   flex-shrink: 0;
 }
 
+.brain2-graph-root.is-compact .brain2-toolbar-primary .brain2-icon-btn {
+  padding: 0;
+}
+
 .brain2-graph-root.is-compact .brain2-toolbar-extra {
   width: 100%;
   flex-direction: column;
@@ -785,9 +822,13 @@
     gap: 4px;
   }
 
-  .brain2-graph-root .brain2-btn {
+  .brain2-graph-root .brain2-btn:not(.brain2-icon-btn) {
     padding: 3px 8px;
     font-size: 11.5px;
+  }
+
+  .brain2-graph-root .brain2-icon-btn {
+    padding: 0;
   }
 
   .brain2-graph-root.is-mobile-device .brain2-inspector {

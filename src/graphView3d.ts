@@ -1,4 +1,4 @@
-import { ItemView, Platform, WorkspaceLeaf } from "obsidian";
+import { ItemView, Platform, setIcon, WorkspaceLeaf } from "obsidian";
 import {
   drawPolyhedron3D,
   MESH_CLUSTER,
@@ -339,17 +339,55 @@ export class Brain2GraphView extends ItemView {
     return this.domainFilter === "personal" ? inPrivatBucket : !inPrivatBucket;
   }
 
+  private createIconBtn(
+    parent: HTMLElement,
+    iconName: string,
+    tooltip: string,
+    opts?: { label?: string; cls?: string }
+  ): HTMLButtonElement {
+    const btn = parent.createEl("button", {
+      cls: `brain2-btn ${opts?.label ? "brain2-icon-label-btn" : "brain2-icon-btn"} ${opts?.cls ?? ""}`.trim(),
+    });
+    btn.setAttribute("aria-label", tooltip);
+    btn.title = tooltip;
+    const iconSpan = btn.createSpan({ cls: "brain2-btn-icon" });
+    setIcon(iconSpan, iconName);
+    if (opts?.label) {
+      btn.createSpan({ cls: "brain2-btn-label", text: opts.label });
+    }
+    return btn;
+  }
+
+  private updateDomainCycleIcon(): void {
+    if (!this.domainCycleBtnEl) return;
+    const iconEl = this.domainCycleBtnEl.querySelector<HTMLElement>(".brain2-btn-icon");
+    if (iconEl) {
+      iconEl.empty();
+      const iconName =
+        this.domainFilter === "work"
+          ? "briefcase"
+          : this.domainFilter === "personal"
+            ? "heart"
+            : "layers";
+      setIcon(iconEl, iconName);
+    }
+    const label =
+      this.domainFilter === "work"
+        ? "Arbeit (ZWP)"
+        : this.domainFilter === "personal"
+          ? "Privat (inkl. precise)"
+          : "Alle Bereiche";
+    this.domainCycleBtnEl.title = `Bereich: ${label} (tippen zum Wechseln)`;
+    this.domainCycleBtnEl.setAttribute("aria-label", this.domainCycleBtnEl.title);
+    this.domainCycleBtnEl.toggleClass("is-active", this.domainFilter !== "all");
+  }
+
   private setDomainFilter(next: "all" | "work" | "personal"): void {
     this.domainFilter = next;
     (["all", "work", "personal"] as const).forEach((k) => {
       this.domainButtons[k]?.toggleClass("is-active", k === next);
     });
-    if (this.domainCycleBtnEl) {
-      this.domainCycleBtnEl.setText(
-        next === "work" ? "Arbeit" : next === "personal" ? "Privat" : "Alle"
-      );
-      this.domainCycleBtnEl.toggleClass("is-active", next !== "all");
-    }
+    this.updateDomainCycleIcon();
     this.selectedId = null;
     this.selectionHistory = [];
     this.rebuildSimulation();
@@ -400,17 +438,15 @@ export class Brain2GraphView extends ItemView {
     const primaryRow = toolbar.createDiv({ cls: "brain2-toolbar-primary" });
     const tabsGroup = primaryRow.createDiv({ cls: "brain2-toolbar-group" });
 
-    this.tabGraphBtnEl = tabsGroup.createEl("button", {
-      cls: "brain2-btn is-active",
-      text: "3D Graph",
+    this.tabGraphBtnEl = this.createIconBtn(tabsGroup, "orbit", "3D Graph", {
+      label: "Graph",
+      cls: "is-active",
     });
-    this.tabTasksBtnEl = tabsGroup.createEl("button", {
-      cls: "brain2-btn",
-      text: "Aufgaben",
+    this.tabTasksBtnEl = this.createIconBtn(tabsGroup, "list-checks", "Aufgaben", {
+      label: "Aufgaben",
     });
-    this.tabTodayBtnEl = tabsGroup.createEl("button", {
-      cls: "brain2-btn",
-      text: "Heute",
+    this.tabTodayBtnEl = this.createIconBtn(tabsGroup, "sun", "Heute & Synthese", {
+      label: "Heute",
     });
 
     this.tabGraphBtnEl.addEventListener("click", () => this.switchTab("graph"));
@@ -419,37 +455,40 @@ export class Brain2GraphView extends ItemView {
 
     const primaryRight = primaryRow.createDiv({ cls: "brain2-toolbar-group" });
 
-    this.backBtnEl = primaryRight.createEl("button", {
-      cls: "brain2-btn is-hidden",
-      text: "← Überblick",
+    this.backBtnEl = this.createIconBtn(primaryRight, "arrow-left", "Zurück zum Cluster-Überblick", {
+      cls: "is-hidden",
     });
     this.backBtnEl.addEventListener("click", () => this.exitFocusMode());
 
     // Compact 1-tap domain toggle on iPhone / narrow screens (Alle -> Arbeit -> Privat)
-    this.domainCycleBtnEl = primaryRight.createEl("button", {
-      cls: "brain2-btn is-hidden",
-      text: "Alle",
-    });
-    this.domainCycleBtnEl.title = "Bereich umschalten: Alle → Arbeit → Privat";
+    this.domainCycleBtnEl = this.createIconBtn(
+      primaryRight,
+      "layers",
+      "Bereich: Alle Bereiche (tippen zum Wechseln)",
+      { cls: "is-hidden" }
+    );
     this.domainCycleBtnEl.addEventListener("click", () => {
       const order: Array<"all" | "work" | "personal"> = ["all", "work", "personal"];
       const next = order[(order.indexOf(this.domainFilter) + 1) % order.length];
       this.setDomainFilter(next);
     });
 
-    this.focusToggleBtnEl = primaryRight.createEl("button", {
-      cls: `brain2-btn ${this.showFocusPanel ? "is-active" : ""}`,
-      text: Platform.isPhone ? "Fokus" : "Fokus-Leiste",
-    });
+    this.focusToggleBtnEl = this.createIconBtn(
+      primaryRight,
+      "panel-left",
+      "Fokus-Leiste (aktuelle Aufgaben) ein-/ausblenden",
+      { cls: this.showFocusPanel ? "is-active" : "" }
+    );
     this.focusToggleBtnEl.addEventListener("click", () => {
       this.setFocusPanelOpen(!this.showFocusPanel);
     });
 
-    this.optionsToggleBtnEl = primaryRight.createEl("button", {
-      cls: "brain2-btn brain2-options-toggle is-hidden",
-      text: "⚙",
-    });
-    this.optionsToggleBtnEl.title = "Graph-Optionen & Suche ein-/ausblenden";
+    this.optionsToggleBtnEl = this.createIconBtn(
+      primaryRight,
+      "sliders-horizontal",
+      "Graph-Optionen & Suche ein-/ausblenden",
+      { cls: "brain2-options-toggle is-hidden" }
+    );
     this.optionsToggleBtnEl.addEventListener("click", () => {
       this.mobileControlsOpen = !this.mobileControlsOpen;
       this.syncResponsiveState();
@@ -463,14 +502,13 @@ export class Brain2GraphView extends ItemView {
     const domainGroup = leftExtra.createDiv({ cls: "brain2-domain-group" });
     (
       [
-        ["all", "Alle"],
-        ["work", "Arbeit"],
-        ["personal", "Privat"],
+        ["all", "layers", "Alle Bereiche"],
+        ["work", "briefcase", "Arbeit (ZWP)"],
+        ["personal", "heart", "Privat (inkl. precise)"],
       ] as const
-    ).forEach(([key, label]) => {
-      const btn = domainGroup.createEl("button", {
-        cls: `brain2-btn ${this.domainFilter === key ? "is-active" : ""}`,
-        text: label,
+    ).forEach(([key, iconName, tip]) => {
+      const btn = this.createIconBtn(domainGroup, iconName, tip, {
+        cls: this.domainFilter === key ? "is-active" : "",
       });
       btn.addEventListener("click", () => this.setDomainFilter(key));
       this.domainButtons[key] = btn;
@@ -507,10 +545,11 @@ export class Brain2GraphView extends ItemView {
 
     const rightGroup = this.graphControlsEl.createDiv({ cls: "brain2-toolbar-group" });
 
-    this.modeAllBtnEl = rightGroup.createEl("button", {
-      cls: "brain2-btn",
-      text: "Gesamtnetz",
-    });
+    this.modeAllBtnEl = this.createIconBtn(
+      rightGroup,
+      "network",
+      "Gesamtnetz ↔ Cluster-Überblick umschalten"
+    );
     this.modeAllBtnEl.addEventListener("click", () => {
       if (this.graphMode === "all") {
         this.graphMode = "overview";
@@ -524,41 +563,49 @@ export class Brain2GraphView extends ItemView {
       this.resetCamera();
     });
 
-    const tasksToggleBtn = rightGroup.createEl("button", {
-      cls: `brain2-btn ${this.showTasksInGraph ? "is-active" : ""}`,
-      text: "Aufgaben-Kristalle",
-    });
+    const tasksToggleBtn = this.createIconBtn(
+      rightGroup,
+      "gem",
+      "Aufgaben-Kristalle ein-/ausblenden",
+      { cls: this.showTasksInGraph ? "is-active" : "" }
+    );
     tasksToggleBtn.addEventListener("click", () => {
       this.showTasksInGraph = !this.showTasksInGraph;
       tasksToggleBtn.toggleClass("is-active", this.showTasksInGraph);
       this.rebuildSimulation();
     });
 
-    const archivToggleBtn = rightGroup.createEl("button", {
-      cls: `brain2-btn ${this.showArchivedInGraph ? "is-active" : ""}`,
-      text: "Archiv",
-    });
-    archivToggleBtn.title = "Archivierte Themen sanft verblasst im Hintergrund zeigen oder komplett ausblenden";
+    const archivToggleBtn = this.createIconBtn(
+      rightGroup,
+      "archive",
+      "Archivierte Themen sanft verblasst im Hintergrund zeigen/ausblenden",
+      { cls: this.showArchivedInGraph ? "is-active" : "" }
+    );
     archivToggleBtn.addEventListener("click", () => {
       this.showArchivedInGraph = !this.showArchivedInGraph;
       archivToggleBtn.toggleClass("is-active", this.showArchivedInGraph);
       this.rebuildSimulation();
     });
 
-    const resetBtn = rightGroup.createEl("button", { cls: "brain2-btn", text: "Zentrieren" });
+    const resetBtn = this.createIconBtn(rightGroup, "crosshair", "Kamera zentrieren");
     resetBtn.addEventListener("click", () => this.resetCamera());
 
-    const syncBtn = rightGroup.createEl("button", { cls: "brain2-btn", text: "Aktualisieren" });
+    const syncBtn = this.createIconBtn(
+      rightGroup,
+      "refresh-cw",
+      "Aktualisieren (nur neue/geänderte Notizen verarbeiten)"
+    );
     syncBtn.addEventListener("click", async () => {
       syncBtn.disabled = true;
       await this.plugin.runSync(true);
       syncBtn.disabled = false;
     });
 
-    const rebuildBtn = rightGroup.createEl("button", {
-      cls: "brain2-btn",
-      text: "Neu aufbauen",
-    });
+    const rebuildBtn = this.createIconBtn(
+      rightGroup,
+      "rotate-ccw",
+      "Alles neu aufbauen (Cache leeren & Cluster neu berechnen)"
+    );
     rebuildBtn.addEventListener("click", async () => {
       rebuildBtn.disabled = true;
       await this.plugin.runFullRebuild(true);
