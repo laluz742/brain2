@@ -1532,11 +1532,22 @@ export class Brain2GraphView extends ItemView {
     const cy = height / 2;
     const fov = 580;
 
-    const styles = getComputedStyle(document.body);
-    const textColor = styles.getPropertyValue("--text-normal").trim() || "#e5e7eb";
-    const mutedColor = styles.getPropertyValue("--text-muted").trim() || "#9ca3af";
+    const textColor = "#eef2ff";
+    const mutedColor = "#8e99b8";
 
-    ctx.clearRect(0, 0, width, height);
+    const bgGrad = ctx.createRadialGradient(
+      cx,
+      cy * 0.92,
+      Math.min(width, height) * 0.06,
+      cx,
+      cy,
+      Math.max(width, height) * 0.78
+    );
+    bgGrad.addColorStop(0, "#15192e");
+    bgGrad.addColorStop(0.55, "#0e1120");
+    bgGrad.addColorStop(1, "#090b14");
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, width, height);
 
     if (this.simNodes.length === 0) {
       ctx.fillStyle = mutedColor;
@@ -1602,6 +1613,9 @@ export class Brain2GraphView extends ItemView {
       projectedList.push(item);
     }
 
+    const isDarkTheme = true;
+    const coreBg = "rgba(13, 16, 29, 0.88)";
+
     const activeFocusId = this.hoveredId ?? this.selectedId;
     for (const e of this.simEdges) {
       const a = projById.get(e.fromId);
@@ -1615,34 +1629,51 @@ export class Brain2GraphView extends ItemView {
       const dx = b.sx - a.sx;
       const dy = b.sy - a.sy;
       const len = Math.hypot(dx, dy) || 1;
-      const bow = Math.min(20, len * 0.085);
-      const ctrlX = (a.sx + b.sx) * 0.5 - (dy / len) * bow;
-      const ctrlY = (a.sy + b.sy) * 0.5 + (dx / len) * bow;
+      const ux = dx / len;
+      const uy = dy / len;
+      const padA = len > a.sr + b.sr + 6 ? a.sr + 2 : 0;
+      const padB = len > a.sr + b.sr + 6 ? b.sr + 2 : 0;
+      const x1 = a.sx + ux * padA;
+      const y1 = a.sy + uy * padA;
+      const x2 = b.sx - ux * padB;
+      const y2 = b.sy - uy * padB;
 
       ctx.save();
       ctx.beginPath();
-      ctx.moveTo(a.sx, a.sy);
-      ctx.quadraticCurveTo(ctrlX, ctrlY, b.sx, b.sy);
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
 
       if (e.type === "cluster") {
         ctx.strokeStyle = isHighlighted ? textColor : mutedColor;
-        ctx.globalAlpha = isHighlighted ? 0.55 : 0.16 * avgFade;
-        ctx.lineWidth = Math.min(2.2, 0.8 + e.weight * 0.15);
+        ctx.globalAlpha = isHighlighted ? 0.55 : 0.22 * avgFade;
+        ctx.lineWidth = Math.min(1.6, 0.75 + e.weight * 0.1);
       } else if (e.type === "manual") {
         ctx.strokeStyle = isHighlighted ? a.node.clusterColor : textColor;
-        ctx.globalAlpha = isHighlighted ? 0.85 : 0.34 * avgFade;
-        ctx.lineWidth = isHighlighted ? 1.6 : 1.1;
+        ctx.globalAlpha = isHighlighted ? 0.85 : 0.36 * avgFade;
+        ctx.lineWidth = isHighlighted ? 1.5 : 1.0;
       } else if (e.type === "task") {
         ctx.strokeStyle = b.node.clusterColor;
-        ctx.globalAlpha = isHighlighted ? 0.78 : 0.32 * avgFade;
-        ctx.lineWidth = 1.05;
+        ctx.globalAlpha = isHighlighted ? 0.8 : 0.34 * avgFade;
+        ctx.lineWidth = 1.0;
       } else {
-        ctx.setLineDash([3, 4]);
+        ctx.setLineDash([2, 4]);
         ctx.strokeStyle = isHighlighted ? a.node.clusterColor : mutedColor;
-        ctx.globalAlpha = isHighlighted ? 0.6 : 0.18 * avgFade;
-        ctx.lineWidth = isHighlighted ? 1.2 : 0.75;
+        ctx.globalAlpha = isHighlighted ? 0.62 : 0.2 * avgFade;
+        ctx.lineWidth = isHighlighted ? 1.15 : 0.75;
       }
       ctx.stroke();
+
+      // Subtle luminous constellation junction dot on key inter-cluster & manual links
+      if ((e.type === "cluster" || e.type === "manual") && len > 48 && avgFade > 0.35) {
+        ctx.setLineDash([]);
+        const mx = (x1 + x2) * 0.5;
+        const my = (y1 + y2) * 0.5;
+        ctx.fillStyle = isHighlighted ? a.node.clusterColor : mutedColor;
+        ctx.globalAlpha = isHighlighted ? 0.85 : 0.32 * avgFade;
+        ctx.beginPath();
+        ctx.arc(mx, my, isHighlighted ? 2.2 : 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
 
@@ -1659,9 +1690,9 @@ export class Brain2GraphView extends ItemView {
       let alpha = isFocused
         ? 1
         : node.archived
-          ? Math.min(0.28, dFade * 0.32)
+          ? Math.min(0.28, dFade * 0.34)
           : node.tier === "dormant"
-            ? dFade * 0.62
+            ? dFade * 0.64
             : Math.min(1, dFade * 1.05);
       if (this.searchQuery && !isMatch) alpha = 0.08;
       else if (activeFocusId && !isFocused && !this.searchQuery) alpha *= 0.65;
@@ -1669,52 +1700,46 @@ export class Brain2GraphView extends ItemView {
       ctx.save();
       ctx.globalAlpha = alpha;
 
-      // Atmospheric focus halo for clusters & hot focus nodes
+      // Subtle luminous ring halo (outer glow only, never muddy)
       if (
         !node.archived &&
         (node.kind === "cluster" ||
           (this.graphMode === "task" && node.kind === "task") ||
-          node.prominence >= 0.72)
+          isFocused ||
+          node.prominence >= 0.78)
       ) {
-        const haloR = node.kind === "cluster" ? sr * 2.6 : sr * 2.1;
-        const aura = ctx.createRadialGradient(sx, sy, sr * 0.3, sx, sy, haloR);
-        aura.addColorStop(0, rgbaCss(baseRgb, 0.28));
+        const haloInner = sr * 0.85;
+        const haloOuter = node.kind === "cluster" ? sr * 1.85 : sr * 1.75;
+        const aura = ctx.createRadialGradient(sx, sy, haloInner, sx, sy, haloOuter);
+        aura.addColorStop(0, rgbaCss(baseRgb, isDarkTheme ? 0.28 : 0.18));
         aura.addColorStop(1, rgbaCss(baseRgb, 0));
         ctx.fillStyle = aura;
         ctx.beginPath();
-        ctx.arc(sx, sy, haloR, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Subtle spatial contact shadow for depth cues (works in both light & dark themes)
-      if (!node.archived && sr >= 5) {
-        ctx.fillStyle = "rgba(16, 18, 42, 0.14)";
-        ctx.beginPath();
-        ctx.ellipse(sx + sr * 0.14, sy + sr * 0.22, sr * 0.96, sr * 0.88, 0, 0, Math.PI * 2);
+        ctx.arc(sx, sy, haloOuter, 0, Math.PI * 2);
         ctx.fill();
       }
 
       if (node.kind === "task") {
-        // Faceted 3D Crystal / Octahedron
-        const top = { x: sx, y: sy - sr * 1.28 };
-        const right = { x: sx + sr * 1.05, y: sy };
+        // Matte Low-Poly Faceted Obsidian Crystal (no glossy bubble highlight)
+        const top = { x: sx, y: sy - sr * 1.32 };
+        const right = { x: sx + sr * 1.02, y: sy - sr * 0.08 };
         const bottom = { x: sx, y: sy + sr * 1.28 };
-        const left = { x: sx - sr * 1.05, y: sy };
-        const apex = { x: sx - sr * 0.14, y: sy - sr * 0.18 };
+        const left = { x: sx - sr * 1.02, y: sy + sr * 0.08 };
+        const ridgeTop = { x: sx - sr * 0.16, y: sy - sr * 0.22 };
+        const ridgeBot = { x: sx + sr * 0.14, y: sy + sr * 0.32 };
 
         const facets: Array<{ pts: Array<{ x: number; y: number }>; col: RGB }> = [
-          { pts: [top, apex, left], col: mixRgb(baseRgb, [255, 255, 255], 0.58) },
-          { pts: [top, right, apex], col: mixRgb(baseRgb, [255, 255, 255], 0.16) },
-          { pts: [left, apex, bottom], col: mixRgb(baseRgb, [18, 16, 44], 0.2) },
-          { pts: [apex, right, bottom], col: mixRgb(baseRgb, [14, 12, 36], 0.46) },
+          { pts: [top, ridgeTop, left], col: mixRgb(baseRgb, [255, 255, 255], 0.34) },
+          { pts: [top, right, ridgeTop], col: mixRgb(baseRgb, [255, 255, 255], 0.1) },
+          { pts: [left, ridgeTop, ridgeBot, bottom], col: mixRgb(baseRgb, [20, 18, 48], 0.22) },
+          { pts: [ridgeTop, right, bottom, ridgeBot], col: mixRgb(baseRgb, [14, 12, 34], 0.42) },
         ];
         for (const f of facets) {
           ctx.beginPath();
           ctx.moveTo(f.pts[0].x, f.pts[0].y);
-          ctx.lineTo(f.pts[1].x, f.pts[1].y);
-          ctx.lineTo(f.pts[2].x, f.pts[2].y);
+          for (let k = 1; k < f.pts.length; k++) ctx.lineTo(f.pts[k].x, f.pts[k].y);
           ctx.closePath();
-          ctx.fillStyle = rgbaCss(f.col, 1);
+          ctx.fillStyle = rgbaCss(f.col, 0.96);
           ctx.fill();
         }
         ctx.beginPath();
@@ -1725,126 +1750,101 @@ export class Brain2GraphView extends ItemView {
         ctx.closePath();
         ctx.strokeStyle = isFocused || (this.searchQuery && isMatch)
           ? textColor
-          : "rgba(255, 255, 255, 0.35)";
-        ctx.lineWidth = isFocused ? 1.6 : 0.85;
+          : rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.42), 0.7);
+        ctx.lineWidth = isFocused ? 1.8 : 1.0;
         ctx.stroke();
       } else if (node.reference) {
-        // Faceted 3D Hexagon for external Clippings / Reference material
+        // Crisp Hollow Luminous Hexagon Ring for external Clippings / Reference material
         const hr = sr * 1.15;
         const pts: Array<{ x: number; y: number }> = [];
         for (let k = 0; k < 6; k++) {
           const ang = (Math.PI / 3) * k - Math.PI / 6;
           pts.push({ x: sx + Math.cos(ang) * hr, y: sy + Math.sin(ang) * hr });
         }
-        const hexGrad = ctx.createLinearGradient(sx - hr, sy - hr, sx + hr, sy + hr);
-        hexGrad.addColorStop(0, rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.46), 1));
-        hexGrad.addColorStop(0.5, rgbaCss(baseRgb, 1));
-        hexGrad.addColorStop(1, rgbaCss(mixRgb(baseRgb, [16, 18, 44], 0.42), 1));
-
         ctx.beginPath();
         ctx.moveTo(pts[0].x, pts[0].y);
         for (let k = 1; k < 6; k++) ctx.lineTo(pts[k].x, pts[k].y);
         ctx.closePath();
-        ctx.fillStyle = hexGrad;
+        ctx.fillStyle = coreBg;
         ctx.fill();
-
-        if (sr >= 5) {
-          ctx.beginPath();
-          ctx.moveTo(sx, sy);
-          ctx.lineTo(pts[4].x, pts[4].y);
-          ctx.moveTo(sx, sy);
-          ctx.lineTo(pts[0].x, pts[0].y);
-          ctx.moveTo(sx, sy);
-          ctx.lineTo(pts[2].x, pts[2].y);
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.2)";
-          ctx.lineWidth = 0.7;
-          ctx.stroke();
-        }
-
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x, pts[0].y);
-        for (let k = 1; k < 6; k++) ctx.lineTo(pts[k].x, pts[k].y);
-        ctx.closePath();
+        ctx.fillStyle = rgbaCss(baseRgb, isDarkTheme ? 0.16 : 0.11);
+        ctx.fill();
         ctx.strokeStyle = isFocused || (this.searchQuery && isMatch)
           ? textColor
-          : rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.3), 0.55);
-        ctx.lineWidth = isFocused ? 1.5 : 0.85;
+          : node.clusterColor;
+        ctx.lineWidth = isFocused ? 2.0 : 1.5;
         ctx.stroke();
-      } else {
-        // Shaded 3D Glass Orb / Sphere for Clusters & Own Notes
-        const grad = ctx.createRadialGradient(
-          sx - sr * 0.34,
-          sy - sr * 0.36,
-          sr * 0.08,
-          sx,
-          sy,
-          sr
-        );
-        grad.addColorStop(0, rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.72), 1));
-        grad.addColorStop(0.36, rgbaCss(baseRgb, 1));
-        grad.addColorStop(0.84, rgbaCss(mixRgb(baseRgb, [18, 16, 46], 0.46), 1));
-        grad.addColorStop(1, rgbaCss(mixRgb(baseRgb, [42, 34, 92], 0.28), 1));
+      } else if (node.kind === "cluster") {
+        // Crisp Luminous Medallion Ring (Obsidian Second Brain style)
+        // Delicate outer orbital ring for active/urgent clusters
+        if (!node.archived && sr >= 10) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr + 4.5, 0, Math.PI * 2);
+          ctx.strokeStyle = rgbaCss(baseRgb, isFocused ? 0.45 : 0.2);
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+        }
 
-        ctx.fillStyle = grad;
+        // Translucent tinted core
         ctx.beginPath();
         ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fillStyle = coreBg;
+        ctx.fill();
+        ctx.fillStyle = rgbaCss(baseRgb, isDarkTheme ? 0.18 : 0.12);
         ctx.fill();
 
-        // Crisp specular gloss dot on upper-left of orb
-        if (sr >= 6 && !node.archived) {
-          ctx.fillStyle = "rgba(255, 255, 255, 0.46)";
-          ctx.beginPath();
-          ctx.ellipse(
-            sx - sr * 0.32,
-            sy - sr * 0.34,
-            sr * 0.24,
-            sr * 0.14,
-            -Math.PI / 4,
-            0,
-            Math.PI * 2
-          );
-          ctx.fill();
-        }
+        // Crisp luminous outer ring
+        ctx.strokeStyle = isFocused || (this.searchQuery && isMatch)
+          ? textColor
+          : node.clusterColor;
+        ctx.lineWidth = isFocused ? 2.5 : 1.9;
+        ctx.stroke();
 
-        // Delicate rim highlight or focus outline
+        // Minimalist geometric inner core emblem when medallion is large enough
+        if (sr >= 13) {
+          const ir = Math.min(6.5, sr * 0.34);
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - ir);
+          ctx.lineTo(sx + ir, sy);
+          ctx.lineTo(sx, sy + ir);
+          ctx.lineTo(sx - ir, sy);
+          ctx.closePath();
+          ctx.strokeStyle = rgbaCss(baseRgb, 0.78);
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
+        }
+      } else {
+        // Own Notes: Crisp Luminous Hollow Micro-Ring
         ctx.beginPath();
         ctx.arc(sx, sy, sr, 0, Math.PI * 2);
-        if (isFocused || (this.searchQuery && isMatch)) {
-          ctx.strokeStyle = textColor;
-          ctx.lineWidth = 1.6;
-          ctx.stroke();
-        } else if (sr >= 6 && !node.archived) {
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
-          ctx.lineWidth = 0.8;
-          ctx.stroke();
-        }
+        ctx.fillStyle = coreBg;
+        ctx.fill();
+        ctx.fillStyle = rgbaCss(baseRgb, isDarkTheme ? 0.24 : 0.16);
+        ctx.fill();
+        ctx.strokeStyle = isFocused || (this.searchQuery && isMatch)
+          ? textColor
+          : node.clusterColor;
+        ctx.lineWidth = isFocused ? 2.2 : 1.6;
+        ctx.stroke();
       }
 
-      // Open-task badge crystal dot on notes/clusters
+      // Crisp open-task badge dot on medallion/note rim
       if (
         !node.archived &&
         node.kind !== "task" &&
         (node.openTaskCount ?? 0) > 0 &&
         !this.showTasksInGraph
       ) {
-        const dotR = Math.max(2.4, Math.min(4.8, sr * 0.27));
+        const dotR = Math.max(2.4, Math.min(4.2, sr * 0.24));
         const bx = sx + sr * 0.72;
         const by = sy - sr * 0.72;
-        const badgeColor = node.tier === "urgent" ? TASK_URGENT_COLOR : TASK_OPEN_COLOR;
-        const bRgb = hexToRgb(badgeColor);
-        const bGrad = ctx.createRadialGradient(
-          bx - dotR * 0.3,
-          by - dotR * 0.3,
-          dotR * 0.1,
-          bx,
-          by,
-          dotR
-        );
-        bGrad.addColorStop(0, rgbaCss(mixRgb(bRgb, [255, 255, 255], 0.75), 1));
-        bGrad.addColorStop(1, rgbaCss(bRgb, 1));
-        ctx.fillStyle = bGrad;
+        ctx.beginPath();
+        ctx.arc(bx, by, dotR + 1.2, 0, Math.PI * 2);
+        ctx.fillStyle = coreBg;
+        ctx.fill();
         ctx.beginPath();
         ctx.arc(bx, by, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = node.tier === "urgent" ? TASK_URGENT_COLOR : TASK_OPEN_COLOR;
         ctx.fill();
       }
 
@@ -1868,18 +1868,65 @@ export class Brain2GraphView extends ItemView {
       const focused = projById.get(activeFocusId);
       if (focused) {
         ctx.save();
-        ctx.font = "600 12px sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillStyle = textColor;
         const txt =
-          focused.node.title.length > 36
-            ? `${focused.node.title.slice(0, 35)}…`
+          focused.node.title.length > 40
+            ? `${focused.node.title.slice(0, 39)}…`
             : focused.node.title;
-        const w = ctx.measureText(txt).width;
-        const lx = focused.sx;
-        const ly = focused.sy - focused.sr - 9;
-        placedBoxes.push({ x1: lx - w / 2 - 4, y1: ly - 14, x2: lx + w / 2 + 4, y2: ly + 4 });
-        ctx.fillText(txt, lx, ly);
+        const subMeta =
+          focused.node.subtitle ||
+          (focused.node.kind === "task"
+            ? `Aufgabe${focused.node.dueDate ? ` · 📅 ${focused.node.dueDate}` : ""}`
+            : focused.node.reference
+              ? `Referenz${focused.node.shortTagLabel ? ` · ${focused.node.shortTagLabel}` : ""}`
+              : focused.node.archived
+                ? "Archiv"
+                : focused.node.shortTagLabel || "");
+
+        ctx.font = "600 12px sans-serif";
+        const titleW = ctx.measureText(txt).width;
+        ctx.font = "10.5px sans-serif";
+        const subW = subMeta ? ctx.measureText(subMeta).width : 0;
+
+        const padX = 11;
+        const padY = 7;
+        const boxW = Math.max(titleW, subW) + padX * 2;
+        const boxH = subMeta ? 38 : 24;
+        const clampedX = Math.max(boxW / 2 + 10, Math.min(width - boxW / 2 - 10, focused.sx));
+        const boxX = clampedX - boxW / 2;
+        const boxY = Math.max(10, focused.sy - focused.sr - boxH - 12);
+
+        // Rounded floating tooltip pill
+        const r = 7;
+        ctx.beginPath();
+        ctx.moveTo(boxX + r, boxY);
+        ctx.lineTo(boxX + boxW - r, boxY);
+        ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + r);
+        ctx.lineTo(boxX + boxW, boxY + boxH - r);
+        ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - r, boxY + boxH);
+        ctx.lineTo(boxX + r, boxY + boxH);
+        ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - r);
+        ctx.lineTo(boxX, boxY + r);
+        ctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY);
+        ctx.closePath();
+
+        ctx.fillStyle = "rgba(10, 12, 22, 0.92)";
+        ctx.fill();
+        ctx.strokeStyle = rgbaCss(hexToRgb(focused.node.clusterColor), 0.65);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.textAlign = "left";
+        ctx.font = "600 12px sans-serif";
+        ctx.fillStyle = textColor;
+        ctx.fillText(txt, boxX + padX, boxY + padY + 9);
+
+        if (subMeta) {
+          ctx.font = "10.5px sans-serif";
+          ctx.fillStyle = mutedColor;
+          ctx.fillText(subMeta, boxX + padX, boxY + padY + 23);
+        }
+
+        placedBoxes.push({ x1: boxX - 4, y1: boxY - 4, x2: boxX + boxW + 4, y2: boxY + boxH + 4 });
         ctx.restore();
       }
     }

@@ -204,6 +204,7 @@
   min-height: 0;
   overflow: hidden;
   touch-action: none;
+  background: #0b0d17;
 }
 
 .brain2-canvas {
@@ -218,8 +219,8 @@
   left: 12px;
   bottom: 10px;
   font-size: 11px;
-  color: var(--text-muted);
-  opacity: 0.65;
+  color: #8e99b8;
+  opacity: 0.72;
   pointer-events: none;
 }
 

@@ -1,0 +1,527 @@
+#!/usr/bin/env node
+/**
+ * brain2-mcp — Zero-dependency local MCP (Model Context Protocol) server for Brain2 / Obsidian.
+ *
+ * Usage:
+ *   node mcp-server/index.mjs --vault "/path/to/ObsidianVault"
+ *   (or set BRAIN2_VAULT_PATH="/path/to/ObsidianVault")
+ *
+ * Transport: Standard MCP JSON-RPC 2.0 over stdio (newline-delimited JSON).
+ * Safe by design: never overwrites existing user notes; writes new agent notes into Inbox/.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+
+function parseArgs(argv) {
+  let vaultPath = process.env.BRAIN2_VAULT_PATH || "";
+  let brainFolder = process.env.BRAIN2_BRAIN_FOLDER || "_brain";
+  let inboxFolder = process.env.BRAIN2_INBOX_FOLDER || "Inbox";
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--vault" && argv[i + 1]) {
+      vaultPath = argv[++i];
+    } else if (arg === "--brain-folder" && argv[i + 1]) {
+      brainFolder = argv[++i];
+    } else if (arg === "--inbox-folder" && argv[i + 1]) {
+      inboxFolder = argv[++i];
+    }
+  }
+  return {
+    vaultPath: vaultPath ? path.resolve(vaultPath) : "",
+    brainFolder: brainFolder.replace(/^\/+|\/+$/g, ""),
+    inboxFolder: inboxFolder.replace(/^\/+|\/+$/g, ""),
+  };
+}
+
+const CONFIG = parseArgs(process.argv);
+
+function ensureVaultConfigured() {
+  if (!CONFIG.vaultPath) {
+    throw new Error(
+      "Kein Vault-Pfad konfiguriert. Starte den Server mit --vault \"/Pfad/zum/ObsidianVault\" oder setze BRAIN2_VAULT_PATH."
+    );
+  }
+  if (!fs.existsSync(CONFIG.vaultPath)) {
+    throw new Error(`Vault-Ordner nicht gefunden: ${CONFIG.vaultPath}`);
+  }
+}
+
+function resolveInsideVault(relPath) {
+  ensureVaultConfigured();
+  const normalized = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, "");
+  const full = path.resolve(CONFIG.vaultPath, normalized);
+  if (!full.startsWith(CONFIG.vaultPath)) {
+    throw new Error(`Ungültiger Pfad außerhalb des Vaults: ${relPath}`);
+  }
+  return full;
+}
+
+function readTextIfExists(relPath) {
+  try {
+    const full = resolveInsideVault(relPath);
+    if (!fs.existsSync(full)) return null;
+    return fs.readFileSync(full, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeFilename(name) {
+  return (
+    String(name || "Notiz")
+      .replace(/[\\/:*?"<>|]/g, "-")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 90) || "Notiz"
+  );
+}
+
+function todayIso() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function walkMarkdownFiles(dir, baseDir, out = []) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    const full = path.join(dir, entry.name);
+    const rel = path.relative(baseDir, full).replace(/\\/g, "/");
+    if (entry.isDirectory()) {
+      if (rel === CONFIG.brainFolder) continue;
+      walkMarkdownFiles(full, baseDir, out);
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+      out.push({ full, rel });
+    }
+  }
+  return out;
+}
+
+function loadBrainIndex() {
+  try {
+    const dataPath = path.join(
+      CONFIG.vaultPath,
+      ".obsidian",
+      "plugins",
+      "brain2",
+      "data.json"
+    );
+    if (!fs.existsSync(dataPath)) return null;
+    return JSON.parse(fs.readFileSync(dataPath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function handleBriefing(args) {
+  ensureVaultConfigured();
+  const includeSynthesis = args?.include_synthesis !== false;
+  const parts = [];
+
+  const heute = readTextIfExists(`${CONFIG.brainFolder}/Heute.md`);
+  if (heute) parts.push(heute.trim());
+
+  const fokus = readTextIfExists(`${CONFIG.brainFolder}/Fokus.md`);
+  if (fokus && !heute) parts.push(fokus.trim());
+
+  if (includeSynthesis) {
+    const synth = readTextIfExists(`${CONFIG.brainFolder}/Synthese.md`);
+    if (synth) parts.push("\n---\n\n" + synth.trim());
+  }
+
+  if (parts.length === 0) {
+    return "Noch kein _brain/Heute.md oder _brain/Fokus.md vorhanden. Öffne Brain2 in Obsidian und klicke einmal auf 'Aktualisieren'.";
+  }
+  return parts.join("\n\n");
+}
+
+function handleRules() {
+  ensureVaultConfigured();
+  const rules = readTextIfExists(`${CONFIG.brainFolder}/AGENT_RULES.md`);
+  if (rules) return rules;
+  return [
+    "# Brain2 Agent Rules (Fallback)",
+    `- Lege neue Notizen in \`${CONFIG.inboxFolder}/YYYY-MM-DD Titel.md\` ab.`,
+    "- Aufgaben-Format: `- [ ] Text #tag prio:hoch projekt:Name 📅 YYYY-MM-DD`",
+    "- Bestehende Notizen nicht überschreiben.",
+  ].join("\n");
+}
+
+function handleSearch(args) {
+  ensureVaultConfigured();
+  const query = String(args?.query || "").trim().toLowerCase();
+  const limit = Math.max(1, Math.min(20, Number(args?.limit) || 8));
+  if (!query) return "Bitte gib einen Suchbegriff (`query`) an.";
+
+  const terms = query
+    .split(/\s+/)
+    .map((t) => t.replace(/^#/, ""))
+    .filter((t) => t.length >= 2);
+  if (terms.length === 0) return "Suchbegriff zu kurz.";
+
+  const brainData = loadBrainIndex();
+  const indexedNotes = brainData?.notes || {};
+  const files = walkMarkdownFiles(CONFIG.vaultPath, CONFIG.vaultPath);
+
+  const scored = [];
+  for (const f of files) {
+    let content = "";
+    try {
+      content = fs.readFileSync(f.full, "utf8");
+    } catch {
+      continue;
+    }
+    const meta = indexedNotes[f.rel];
+    const title = meta?.title || path.basename(f.rel, ".md");
+    const summary = meta?.summary || "";
+    const tags = (meta?.tags || []).join(" ");
+    const entities = (meta?.entities || []).join(" ");
+    const haystackTitle = `${title} ${tags} ${entities}`.toLowerCase();
+    const haystackBody = `${summary}\n${content}`.toLowerCase();
+
+    let score = 0;
+    for (const term of terms) {
+      if (haystackTitle.includes(term)) score += 3;
+      if (haystackBody.includes(term)) score += 1;
+    }
+    if (score === 0) continue;
+
+    // Extract a short relevant snippet
+    let snippet = summary;
+    if (!snippet) {
+      const idx = haystackBody.indexOf(terms[0]);
+      if (idx >= 0) {
+        const start = Math.max(0, idx - 80);
+        snippet = content.slice(start, start + 240).replace(/\s+/g, " ").trim();
+      } else {
+        snippet = content.slice(0, 200).replace(/\s+/g, " ").trim();
+      }
+    }
+
+    scored.push({
+      path: f.rel,
+      title,
+      score,
+      tags: meta?.tags || [],
+      snippet,
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, limit);
+  if (top.length === 0) {
+    return `Keine Treffer für „${args.query}“ im Vault gefunden.`;
+  }
+
+  return top
+    .map((item, i) => {
+      const tagStr = item.tags.length ? ` (${item.tags.map((t) => `#${t}`).join(" ")})` : "";
+      return `${i + 1}. **${item.title}**${tagStr}\n   Pfad: \`${item.path}\`\n   ${item.snippet}`;
+    })
+    .join("\n\n");
+}
+
+function handleCapture(args) {
+  ensureVaultConfigured();
+  const title = String(args?.title || "").trim();
+  const content = String(args?.content || "").trim();
+  if (!title || !content) {
+    throw new Error("`title` und `content` sind Pflichtfelder.");
+  }
+
+  const project = args?.project ? String(args.project).trim() : "";
+  const tags = Array.isArray(args?.tags)
+    ? args.tags.map((t) => String(t).replace(/^#/, "").trim()).filter(Boolean)
+    : [];
+  const role =
+    args?.role === "reference" || args?.role === "archived" ? args.role : "active";
+  const source = args?.source ? String(args.source).trim() : "agent";
+  const folder = args?.folder
+    ? String(args.folder).replace(/^\/+|\/+$/g, "")
+    : CONFIG.inboxFolder;
+  const links = Array.isArray(args?.links)
+    ? args.links.map((l) => String(l).trim()).filter(Boolean)
+    : [];
+  const tasks = Array.isArray(args?.tasks) ? args.tasks : [];
+
+  const targetDir = resolveInsideVault(folder);
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  const datePrefix = todayIso();
+  const baseName = `${datePrefix} ${sanitizeFilename(title)}`;
+  let relPath = `${folder}/${baseName}.md`;
+  let fullPath = resolveInsideVault(relPath);
+  let counter = 2;
+  while (fs.existsSync(fullPath)) {
+    relPath = `${folder}/${baseName} (${counter++}).md`;
+    fullPath = resolveInsideVault(relPath);
+  }
+
+  const fm = ["---", `created: ${datePrefix}`, `source: ${source}`, `brain_role: ${role}`];
+  if (project) fm.push(`projekt: ${project}`);
+  if (tags.length > 0) fm.push(`tags: [${tags.join(", ")}]`);
+  fm.push("---", "");
+
+  const body = [`# ${title}`, "", content, ""];
+
+  if (tasks.length > 0) {
+    body.push("## Aufgaben", "");
+    for (const t of tasks) {
+      if (typeof t === "string") {
+        body.push(`- [ ] ${t}`);
+      } else if (t && typeof t === "object" && t.text) {
+        const parts = [`- [ ] ${String(t.text).trim()}`];
+        if (Array.isArray(t.tags)) {
+          for (const g of t.tags) {
+            const clean = String(g).replace(/^#/, "").trim();
+            if (clean) parts.push(`#${clean}`);
+          }
+        }
+        if (t.priority === "high" || t.priority === "hoch") parts.push("prio:hoch");
+        else if (t.priority === "low" || t.priority === "niedrig") parts.push("prio:niedrig");
+        const taskProj = t.project || project;
+        if (taskProj) parts.push(`projekt:${taskProj}`);
+        if (t.due_date) parts.push(`📅 ${t.due_date}`);
+        body.push(parts.join(" "));
+      }
+    }
+    body.push("");
+  }
+
+  if (links.length > 0) {
+    body.push("## Verknüpfungen", "");
+    for (const l of links) {
+      const clean = l.replace(/^\[\[|\]\]$/g, "");
+      body.push(`- [[${clean}]]`);
+    }
+    body.push("");
+  }
+
+  fs.writeFileSync(fullPath, fm.concat(body).join("\n"), "utf8");
+  return `Notiz erfolgreich gespeichert unter \`${relPath}\`. Brain2 indiziert und verknüpft sie beim nächsten Sync automatisch.`;
+}
+
+function handleCompleteTask(args) {
+  ensureVaultConfigured();
+  const notePath = String(args?.note_path || "").trim();
+  const taskQuery = String(args?.task_query || "").trim().toLowerCase();
+  if (!notePath || !taskQuery) {
+    throw new Error("`note_path` und `task_query` sind erforderlich.");
+  }
+
+  const fullPath = resolveInsideVault(notePath);
+  if (!fs.existsSync(fullPath)) {
+    throw new Error(`Notiz nicht gefunden: ${notePath}`);
+  }
+
+  const lines = fs.readFileSync(fullPath, "utf8").split("\n");
+  const idx = lines.findIndex(
+    (line) => /^\s*-\s*\[\s\]\s+/.test(line) && line.toLowerCase().includes(taskQuery)
+  );
+  if (idx === -1) {
+    return `Keine offene Aufgabe passend zu „${args.task_query}“ in \`${notePath}\` gefunden.`;
+  }
+
+  lines[idx] = lines[idx].replace(/^(\s*-\s*)\[\s\]/, "$1[x]");
+  fs.writeFileSync(fullPath, lines.join("\n"), "utf8");
+  return `Aufgabe in \`${notePath}\` als erledigt markiert:\n${lines[idx].trim()}`;
+}
+
+const TOOLS = [
+  {
+    name: "brain2_rules",
+    description:
+      "Liest _brain/AGENT_RULES.md mit aktiven Clustern, Projekten, häufigen #Tags und dem Brain2-Format.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "brain2_briefing",
+    description:
+      "Liest dein aktuelles Brain2-Tagesbriefing (_brain/Heute.md, Prioritäten & optionale Wochen-Synthese).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        include_synthesis: {
+          type: "boolean",
+          description: "Ob _brain/Synthese.md angehängt werden soll (Standard: true).",
+        },
+      },
+    },
+  },
+  {
+    name: "brain2_search",
+    description:
+      "Durchsucht deinen Obsidian-Vault (Notizen, Zusammenfassungen, Entitäten & #Tags) nach relevanten Bausteinen.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Suchbegriffe oder Thema" },
+        limit: { type: "number", description: "Maximale Trefferzahl (Standard: 8)" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "brain2_capture",
+    description:
+      "Speichert strukturierte Erkenntnisse, Chat-Zusammenfassungen und Aufgaben als neue Markdown-Notiz in Inbox/ (überschreibt nie bestehende Notizen).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Kurzer, prägnanter Titel" },
+        content: { type: "string", description: "Markdown-Inhalt / Zusammenfassung" },
+        project: { type: "string", description: "Projektname (optional)" },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Themen-Tags ohne # (optional)",
+        },
+        role: {
+          type: "string",
+          enum: ["active", "reference", "archived"],
+          description: "active (eigene Gedanken), reference (externe Quelle), archived",
+        },
+        source: { type: "string", description: "Herkunft, z. B. claude, antigravity, chatgpt" },
+        folder: { type: "string", description: "Zielordner im Vault (Standard: Inbox)" },
+        links: {
+          type: "array",
+          items: { type: "string" },
+          description: "Bestehende Notiztitel für [[Verknüpfungen]]",
+        },
+        tasks: {
+          type: "array",
+          description: "Aufgaben (Text oder Objekt mit text, priority, project, due_date, tags)",
+          items: {
+            oneOf: [
+              { type: "string" },
+              {
+                type: "object",
+                properties: {
+                  text: { type: "string" },
+                  priority: { type: "string", enum: ["high", "medium", "low", "hoch", "mittel", "niedrig"] },
+                  project: { type: "string" },
+                  due_date: { type: "string", description: "YYYY-MM-DD" },
+                  tags: { type: "array", items: { type: "string" } },
+                },
+                required: ["text"],
+              },
+            ],
+          },
+        },
+      },
+      required: ["title", "content"],
+    },
+  },
+  {
+    name: "brain2_complete_task",
+    description:
+      "Hakt eine konkrete offene Aufgabe (- [ ] -> - [x]) in einer bestehenden Markdown-Notiz sicher ab.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        note_path: { type: "string", description: "Relativer Pfad zur Notiz im Vault" },
+        task_query: { type: "string", description: "Eindeutiger Textteil der Aufgabe" },
+      },
+      required: ["note_path", "task_query"],
+    },
+  },
+];
+
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + "\n");
+}
+
+function handleRequest(req) {
+  const { id, method, params } = req;
+
+  if (method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: params?.protocolVersion || "2024-11-05",
+        capabilities: { tools: {} },
+        serverInfo: { name: "brain2-mcp", version: "0.9.1" },
+      },
+    });
+    return;
+  }
+
+  if (method === "notifications/initialized") {
+    return;
+  }
+
+  if (method === "ping") {
+    send({ jsonrpc: "2.0", id, result: {} });
+    return;
+  }
+
+  if (method === "tools/list") {
+    send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+    return;
+  }
+
+  if (method === "tools/call") {
+    const name = params?.name;
+    const args = params?.arguments || {};
+    try {
+      let text = "";
+      if (name === "brain2_rules") text = handleRules();
+      else if (name === "brain2_briefing") text = handleBriefing(args);
+      else if (name === "brain2_search") text = handleSearch(args);
+      else if (name === "brain2_capture") text = handleCapture(args);
+      else if (name === "brain2_complete_task") text = handleCompleteTask(args);
+      else throw new Error(`Unbekanntes Tool: ${name}`);
+
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: { content: [{ type: "text", text }] },
+      });
+    } catch (err) {
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          isError: true,
+          content: [{ type: "text", text: `Fehler: ${err?.message || String(err)}` }],
+        },
+      });
+    }
+    return;
+  }
+
+  if (id !== undefined) {
+    send({
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    });
+  }
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  try {
+    const req = JSON.parse(trimmed);
+    handleRequest(req);
+  } catch (err) {
+    send({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32700, message: `Parse error: ${err?.message || String(err)}` },
+    });
+  }
+});

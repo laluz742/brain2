@@ -5,6 +5,7 @@ import {
   matchStableClusters,
 } from "./graph";
 import {
+  buildAgentRulesMarkdown,
   buildAufgabenMarkdown,
   buildClusterMarkdown,
   buildFokusMarkdown,
@@ -547,6 +548,15 @@ export class BrainEngine {
       archivedProjectsSet
     );
     await this.vault.writeBrainFile(`${brainDir}/Heute.md`, heuteMd);
+
+    const agentRulesMd = buildAgentRulesMarkdown(
+      newClusters,
+      notesByPath,
+      brainDir,
+      nowMs,
+      archivedProjectsSet
+    );
+    await this.vault.writeBrainFile(`${brainDir}/AGENT_RULES.md`, agentRulesMd);
 
     const expectedClusterFiles = new Set<string>();
     for (const cluster of newClusters) {

@@ -393,3 +393,110 @@ export function buildClusterMarkdown(
 
   return lines.join("\n");
 }
+
+/**
+ * Generates _brain/AGENT_RULES.md:
+ * Live contract for external AI agents (Claude, Antigravity, Cursor, ChatGPT/Dot, MCP)
+ * describing active projects, clusters, Inbox conventions, and Brain2's task syntax.
+ */
+export function buildAgentRulesMarkdown(
+  clusters: ClusterInfo[],
+  notesByPath: Map<string, IndexedNote>,
+  brainFolder: string,
+  nowMs: number,
+  archivedProjects: Set<string> = new Set()
+): string {
+  const activeClusters = clusters
+    .filter((c) => !archivedProjects.has(c.name))
+    .sort((a, b) => b.prominence - a.prominence);
+
+  const projectsSet = new Set<string>();
+  const tagsCount = new Map<string, number>();
+
+  for (const n of notesByPath.values()) {
+    if (n.archived) continue;
+    for (const g of n.tags ?? []) {
+      tagsCount.set(g, (tagsCount.get(g) ?? 0) + 1);
+    }
+    for (const t of n.tasks) {
+      if (t.project && !archivedProjects.has(t.project)) {
+        projectsSet.add(t.project);
+      }
+      for (const g of t.tags ?? []) {
+        tagsCount.set(g, (tagsCount.get(g) ?? 0) + 1);
+      }
+    }
+  }
+
+  const topTags = Array.from(tagsCount.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 18)
+    .map(([tag]) => `#${tag}`);
+
+  const lines: string[] = [
+    "---",
+    "brain_generated: true",
+    `updated: ${formatIsoDate(nowMs)}`,
+    "---",
+    "",
+    "# Brain2 – Regeln für KI-Agenten",
+    "",
+    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)}. Diese Datei erklärt jedem KI-Agenten (MCP, Claude, Cursor, Antigravity, ChatGPT), wie Wissen, Chat-Erkenntnisse und Aufgaben sauber in dieses Second Brain eingebracht werden.`,
+    "",
+    "## 1. Grundprinzipien",
+    "- **Bestehende Notizen des Nutzers nicht blind überschreiben.** Neue Erkenntnisse aus Gesprächen immer als eigene Markdown-Datei in `Inbox/` anlegen: `Inbox/YYYY-MM-DD Kurzer Titel.md`.",
+    "- **Brain2 sortiert selbst:** Nach dem Speichern (und Sync via Obsidian Sync) erkennt Brain2 neue Dateien automatisch, verknüpft sie im 3D-Graphen und zieht alle Aufgaben in `Heute`, `Aufgaben` und die Fokus-Leiste.",
+    `- **Aktuelles Briefing lesen:** Für den Tagesfokus zuerst \`${brainFolder}/Heute.md\` und \`${brainFolder}/Fokus.md\` lesen.`,
+    "",
+    "## 2. Notiz-Vorlage für neue Einträge (`Inbox/`)",
+    "```markdown",
+    "---",
+    "projekt: <Projektname>",
+    "tags: [thema1, thema2]",
+    "source: agent",
+    "brain_role: active   # oder: reference (für externe Artikel/Doku) | archived",
+    "---",
+    "",
+    "# Kurzer, klarer Titel",
+    "",
+    "Knappe Zusammenfassung der Erkenntnis oder Entscheidung (2–5 Sätze).",
+    "",
+    "## Aufgaben",
+    "- [ ] Konkrete nächste Aktion #thema prio:hoch projekt:<Projektname> 📅 YYYY-MM-DD",
+    "```",
+    "",
+    "## 3. Aufgaben-Syntax (von Brain2 erkannt)",
+    "- Standard-Checkbox: `- [ ] Aufgabentext` (erledigt: `- [x] ...`)",
+    "- Priorität: `prio:hoch` / `prio:mittel` / `prio:niedrig` (oder `⏫` / `🔽`)",
+    "- Projekt: `projekt:Name` oder `#projekt/Name`",
+    "- Termin: `📅 YYYY-MM-DD` (oder `due:YYYY-MM-DD`)",
+    "- Themen-Tags: `#tag1 #tag2`",
+    "- Verweise auf bestehende Notizen: `[[Notiztitel]]`",
+    "",
+    "## 4. Aktive Themen-Cluster (Live-Stand)",
+    "",
+  ];
+
+  if (activeClusters.length === 0) {
+    lines.push("_Noch keine Cluster aufgebaut._", "");
+  } else {
+    for (const c of activeClusters) {
+      const tier = c.tier === "urgent" ? "Fokus" : c.tier === "active" ? "Aktiv" : "Ruhend";
+      lines.push(`- **${c.name}** (${tier}, ${c.notePaths.length} Notizen)${c.summary ? ` — ${c.summary}` : ""}`);
+    }
+    lines.push("");
+  }
+
+  if (projectsSet.size > 0) {
+    lines.push("## 5. Bekannte Projekte", "");
+    lines.push(Array.from(projectsSet).sort((a, b) => a.localeCompare(b)).map((p) => `- \`${p}\``).join("\n"), "");
+  }
+
+  if (topTags.length > 0) {
+    lines.push("## 6. Häufige #Tags", "");
+    lines.push(topTags.join(" · "), "");
+  }
+
+  return lines.join("\n");
+}
+
