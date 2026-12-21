@@ -149,6 +149,8 @@ function loadBrainIndex() {
 function handleBriefing(args) {
   ensureVaultConfigured();
   const includeSynthesis = args?.include_synthesis !== false;
+  const domain =
+    args?.domain === "work" || args?.domain === "personal" ? args.domain : "all";
   const parts = [];
 
   const heute =
@@ -159,14 +161,49 @@ function handleBriefing(args) {
   if (fokus && !heute) parts.push(fokus.trim());
 
   if (includeSynthesis) {
-    const synth = readTextIfExists(`${CONFIG.brainFolder}/Synthese.md`);
-    if (synth) parts.push("\n---\n\n" + synth.trim());
+    const synthWork = readTextIfExists(`${CONFIG.brainFolder}/Synthese_Arbeit.md`);
+    const synthPriv = readTextIfExists(`${CONFIG.brainFolder}/Synthese_Privat.md`);
+    const synthAll = readTextIfExists(`${CONFIG.brainFolder}/Synthese.md`);
+
+    if (domain === "work") {
+      if (synthWork) parts.push("---\n\n" + synthWork.trim());
+      else if (synthAll) parts.push("---\n\n" + synthAll.trim());
+    } else if (domain === "personal") {
+      if (synthPriv) parts.push("---\n\n" + synthPriv.trim());
+      else if (synthAll) parts.push("---\n\n" + synthAll.trim());
+    } else {
+      if (synthWork) parts.push("---\n\n" + synthWork.trim());
+      if (synthPriv) parts.push("---\n\n" + synthPriv.trim());
+      if (!synthWork && !synthPriv && synthAll) parts.push("---\n\n" + synthAll.trim());
+    }
   }
 
   if (parts.length === 0) {
-    return "Noch kein _brain/Heute.md oder _brain/Fokus.md vorhanden. Öffne Brain2 in Obsidian und klicke einmal auf 'Aktualisieren'.";
+    return "Noch kein _Today.md oder _brain/Heute.md vorhanden. Öffne brain² in Obsidian und klicke einmal auf 'Aktualisieren'.";
   }
   return parts.join("\n\n");
+}
+
+function handleReadNote(args) {
+  ensureVaultConfigured();
+  const notePath = String(args?.note_path || "").replace(/^\/+/, "").replace(/\\/g, "/").trim();
+  if (!notePath) {
+    throw new Error("`note_path` ist erforderlich.");
+  }
+  const lower = notePath.toLowerCase();
+  if (lower.startsWith(".obsidian/") || lower === ".obsidian" || lower.startsWith(".trash/") || lower === ".trash") {
+    throw new Error(`Systempfad darf nicht gelesen werden: ${notePath}`);
+  }
+  const fullPath = resolveInsideVault(notePath);
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+    throw new Error(`Notiz nicht gefunden: ${notePath}`);
+  }
+  const raw = fs.readFileSync(fullPath, "utf8");
+  const maxChars = 24000;
+  if (raw.length > maxChars) {
+    return `${raw.slice(0, maxChars)}\n\n[… gekürzt nach ${maxChars} Zeichen]`;
+  }
+  return raw;
 }
 
 function handleRules() {
@@ -282,7 +319,10 @@ function handleCapture(args) {
   fs.mkdirSync(targetDir, { recursive: true });
 
   const datePrefix = todayIso();
-  const baseName = `${datePrefix} ${sanitizeFilename(title)}`;
+  const isEvergreen = Boolean(args?.evergreen);
+  const cleanTitle = sanitizeFilename(title);
+  const hasDateAlready = /^\d{4}-\d{2}-\d{2}\b/.test(cleanTitle);
+  const baseName = isEvergreen || hasDateAlready ? cleanTitle : `${datePrefix} ${cleanTitle}`;
   let relPath = `${folder}/${baseName}.md`;
   let fullPath = resolveInsideVault(relPath);
   let counter = 2;
@@ -361,6 +401,158 @@ function handleCompleteTask(args) {
   return `Aufgabe in \`${notePath}\` als erledigt markiert:\n${lines[idx].trim()}`;
 }
 
+function assertUserNotePath(relPath, label = "Pfad") {
+  const clean = String(relPath || "").replace(/^\/+/, "").replace(/\\/g, "/").trim();
+  if (!clean) throw new Error(`${label} darf nicht leer sein.`);
+  const lower = clean.toLowerCase();
+  const brainLower = CONFIG.brainFolder.toLowerCase();
+  if (
+    lower.startsWith(".obsidian/") ||
+    lower === ".obsidian" ||
+    lower.startsWith(".trash/") ||
+    lower === ".trash" ||
+    lower === brainLower ||
+    lower.startsWith(`${brainLower}/`) ||
+    lower === "_today.md"
+  ) {
+    throw new Error(`System-/Brain-Pfade dürfen nicht geändert werden: ${clean}`);
+  }
+  return clean;
+}
+
+function handleMoveNote(args) {
+  ensureVaultConfigured();
+  const srcRel = assertUserNotePath(args?.source_path, "source_path");
+  let dstRel = assertUserNotePath(args?.target_path, "target_path");
+  if (!dstRel.toLowerCase().endsWith(".md") && srcRel.toLowerCase().endsWith(".md")) {
+    dstRel = `${dstRel}.md`;
+  }
+
+  const srcFull = resolveInsideVault(srcRel);
+  const dstFull = resolveInsideVault(dstRel);
+  if (!fs.existsSync(srcFull) || !fs.statSync(srcFull).isFile()) {
+    throw new Error(`Quell-Notiz nicht gefunden: ${srcRel}`);
+  }
+  if (fs.existsSync(dstFull)) {
+    throw new Error(`Ziel existiert bereits (kein Überschreiben): ${dstRel}`);
+  }
+
+  fs.mkdirSync(path.dirname(dstFull), { recursive: true });
+  fs.renameSync(srcFull, dstFull);
+  return `Notiz verschoben/umbenannt: \`${srcRel}\` → \`${dstRel}\`.`;
+}
+
+function handleTrashNote(args) {
+  ensureVaultConfigured();
+  const srcRel = assertUserNotePath(args?.note_path, "note_path");
+  const srcFull = resolveInsideVault(srcRel);
+  if (!fs.existsSync(srcFull) || !fs.statSync(srcFull).isFile()) {
+    throw new Error(`Notiz nicht gefunden: ${srcRel}`);
+  }
+
+  const trashDir = resolveInsideVault(".trash");
+  fs.mkdirSync(trashDir, { recursive: true });
+  const base = path.basename(srcFull);
+  let trashFull = path.join(trashDir, base);
+  if (fs.existsSync(trashFull)) {
+    const ext = path.extname(base);
+    const stem = base.slice(0, base.length - ext.length);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    trashFull = path.join(trashDir, `${stem}_${stamp}${ext}`);
+  }
+
+  fs.renameSync(srcFull, trashFull);
+  return `Notiz sicher in den Papierkorb verschoben: \`${srcRel}\` → \`.trash/${path.basename(trashFull)}\` (jederzeit wiederherstellbar).`;
+}
+
+function handleListNotes(args) {
+  ensureVaultConfigured();
+  const folder = args?.folder ? String(args.folder).replace(/^\/+|\/+$/g, "").trim() : "";
+  const limit = Math.max(1, Math.min(100, Number(args?.limit) || 25));
+
+  const startDir = folder ? resolveInsideVault(folder) : CONFIG.vaultPath;
+  if (!fs.existsSync(startDir) || !fs.statSync(startDir).isDirectory()) {
+    return `Ordner nicht gefunden: \`${folder || "/"}\`.`;
+  }
+
+  const files = walkMarkdownFiles(startDir, CONFIG.vaultPath);
+  const withStats = files
+    .map((f) => {
+      try {
+        const st = fs.statSync(f.full);
+        return { rel: f.rel, mtimeMs: st.mtimeMs };
+      } catch {
+        return { rel: f.rel, mtimeMs: 0 };
+      }
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  if (withStats.length === 0) {
+    return `Keine Markdown-Notizen in \`${folder || "/"}\` gefunden.`;
+  }
+
+  const shown = withStats.slice(0, limit);
+  const lines = shown.map((item) => {
+    const d = new Date(item.mtimeMs);
+    const iso = Number.isFinite(d.getTime())
+      ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+      : "";
+    return `- \`${item.rel}\`${iso ? ` (${iso})` : ""}`;
+  });
+  const header = `Notizen in \`${folder || "/"}\` (${shown.length} von ${withStats.length}, neueste zuerst):`;
+  return [header, "", ...lines].join("\n");
+}
+
+function handleAppendNote(args) {
+  ensureVaultConfigured();
+  const noteRel = assertUserNotePath(args?.note_path, "note_path");
+  const content = args?.content ? String(args.content).trim() : "";
+  const heading = args?.heading ? String(args.heading).trim() : "";
+  const tasks = Array.isArray(args?.tasks) ? args.tasks : [];
+
+  if (!content && tasks.length === 0) {
+    throw new Error("Mindestens `content` oder `tasks` muss angegeben werden.");
+  }
+
+  const fullPath = resolveInsideVault(noteRel);
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+    throw new Error(`Notiz nicht gefunden: ${noteRel}`);
+  }
+
+  const existing = fs.readFileSync(fullPath, "utf8").replace(/\s+$/, "");
+  const block = [];
+  if (heading) {
+    block.push(heading.startsWith("#") ? heading : `## ${heading}`);
+  }
+  if (content) {
+    block.push(content);
+  }
+  if (tasks.length > 0) {
+    for (const t of tasks) {
+      if (typeof t === "string") {
+        block.push(`- [ ] ${t.trim()}`);
+      } else if (t && typeof t === "object" && t.text) {
+        const parts = [`- [ ] ${String(t.text).trim()}`];
+        if (Array.isArray(t.tags)) {
+          for (const g of t.tags) {
+            const clean = String(g).replace(/^#/, "").trim();
+            if (clean) parts.push(`#${clean}`);
+          }
+        }
+        if (t.priority === "high" || t.priority === "hoch") parts.push("prio:hoch");
+        else if (t.priority === "low" || t.priority === "niedrig") parts.push("prio:niedrig");
+        if (t.project) parts.push(`projekt:${String(t.project).trim()}`);
+        if (t.due_date) parts.push(`📅 ${t.due_date}`);
+        block.push(parts.join(" "));
+      }
+    }
+  }
+
+  const updated = `${existing}\n\n${block.join("\n")}\n`;
+  fs.writeFileSync(fullPath, updated, "utf8");
+  return `Inhalt sicher am Ende von \`${noteRel}\` angehängt.`;
+}
+
 const TOOLS = [
   {
     name: "brain2_rules",
@@ -371,13 +563,18 @@ const TOOLS = [
   {
     name: "brain2_briefing",
     description:
-      "Liest dein aktuelles Brain2-Tagesbriefing (_brain/Heute.md, Prioritäten & optionale Wochen-Synthese).",
+      "Liest dein aktuelles brain²-Tagesbriefing (_Today.md / Heute.md) sowie die getrennten 14-Tage-Wochen-Synthesen für Arbeit und Privat.",
     inputSchema: {
       type: "object",
       properties: {
+        domain: {
+          type: "string",
+          enum: ["all", "work", "personal"],
+          description: "Bereich für die Wochen-Synthese: all (Arbeit & Privat), work (nur Arbeit), personal (nur Privat).",
+        },
         include_synthesis: {
           type: "boolean",
-          description: "Ob _brain/Synthese.md angehängt werden soll (Standard: true).",
+          description: "Ob die Wochen-Synthese(n) angehängt werden sollen (Standard: true).",
         },
       },
     },
@@ -393,6 +590,21 @@ const TOOLS = [
         limit: { type: "number", description: "Maximale Trefferzahl (Standard: 8)" },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: "brain2_read_note",
+    description:
+      "Liest den vollständigen Inhalt einer konkreten Markdown-Notiz im Vault (ideal nach brain2_search zum Stöbern & Erinnern).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        note_path: {
+          type: "string",
+          description: "Relativer Pfad zur Notiz im Vault (z. B. _wkt/2026-12-21 Beintraining.md)",
+        },
+      },
+      required: ["note_path"],
     },
   },
   {
@@ -442,6 +654,11 @@ const TOOLS = [
             ],
           },
         },
+        evergreen: {
+          type: "boolean",
+          description:
+            "true für zeitloses Wissen/Konzepte/Rezepte (Dateiname ohne YYYY-MM-DD); false/weggelassen für zeitbezogene Notizen/Meetings/Workouts (mit YYYY-MM-DD).",
+        },
       },
       required: ["title", "content"],
     },
@@ -459,10 +676,105 @@ const TOOLS = [
       required: ["note_path", "task_query"],
     },
   },
+  {
+    name: "brain2_move_note",
+    description:
+      "Benennt eine bestehende Notiz um oder verschiebt sie in einen anderen Ordner im Vault (überschreibt nie bestehende Dateien).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source_path: {
+          type: "string",
+          description: "Aktueller relativer Pfad der Notiz im Vault (z. B. Inbox/2026-12-21 Idee.md)",
+        },
+        target_path: {
+          type: "string",
+          description: "Neuer relativer Pfad im Vault (z. B. ZWP/Vevin/Electrical Pane UX.md)",
+        },
+      },
+      required: ["source_path", "target_path"],
+    },
+  },
+  {
+    name: "brain2_trash_note",
+    description:
+      "Verschiebt eine Notiz sicher in Obsidians .trash-Papierkorb (kein endgültiges Löschen; wiederherstellbar über Obsidian Sync oder .trash/).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        note_path: {
+          type: "string",
+          description: "Relativer Pfad der zu löschenden Notiz im Vault",
+        },
+      },
+      required: ["note_path"],
+    },
+  },
+  {
+    name: "brain2_list_notes",
+    description:
+      "Listet Markdown-Notizen in einem Ordner (z. B. Inbox, _wkt, ZWP) oder im gesamten Vault auf, sortiert nach letzter Änderung.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        folder: {
+          type: "string",
+          description: "Optionaler Ordner im Vault (z. B. Inbox, _wkt, ZWP). Leer lassen für gesamten Vault.",
+        },
+        limit: {
+          type: "number",
+          description: "Maximale Anzahl (Standard: 25, max. 100).",
+        },
+      },
+    },
+  },
+  {
+    name: "brain2_append_note",
+    description:
+      "Hängt neuen Text, eine Zwischenüberschrift und/oder Aufgaben sicher am Ende einer bestehenden Markdown-Notiz an (überschreibt nichts).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        note_path: {
+          type: "string",
+          description: "Relativer Pfad zur bestehenden Notiz (z. B. _wkt/Trainingszyklus.md)",
+        },
+        heading: {
+          type: "string",
+          description: "Optionale Überschrift für den angehängten Abschnitt (z. B. 2026-12-21)",
+        },
+        content: {
+          type: "string",
+          description: "Markdown-Text, der angehängt werden soll",
+        },
+        tasks: {
+          type: "array",
+          description: "Optionale neue Aufgaben (Text oder Objekt mit text, priority, project, due_date, tags)",
+          items: {
+            oneOf: [
+              { type: "string" },
+              {
+                type: "object",
+                properties: {
+                  text: { type: "string" },
+                  priority: { type: "string", enum: ["high", "medium", "low", "hoch", "mittel", "niedrig"] },
+                  project: { type: "string" },
+                  due_date: { type: "string", description: "YYYY-MM-DD" },
+                  tags: { type: "array", items: { type: "string" } },
+                },
+                required: ["text"],
+              },
+            ],
+          },
+        },
+      },
+      required: ["note_path"],
+    },
+  },
 ];
 
 const MCP_INSTRUCTIONS =
-  "Persönliches brain² Second Brain (Obsidian). Rufe vor dem Speichern immer zuerst brain2_rules auf (Ordnerstruktur: Arbeit unter ZWP/, Sport unter _wkt/, precise/, Privat; Aufgaben-Syntax). Nutze brain2_briefing für Tagesüberblick & Prioritäten, brain2_search zum Finden bestehender Notizen für [[Links]], und brain2_capture zum strukturierten Speichern neuer Erkenntnisse/Aufgaben.";
+  "Persönliches brain² Second Brain (Obsidian). Rufe vor dem Speichern immer zuerst brain2_rules auf (Ordnerstruktur: Arbeit unter ZWP/, Sport unter _wkt/, precise/, Privat; Nomenklatur & Aufgaben-Syntax). Nutze brain2_briefing für Tagesüberblick & Wochen-Synthesen (Arbeit/Privat), brain2_list_notes + brain2_search + brain2_read_note zum Stöbern & Erinnern, brain2_capture / brain2_append_note zum Erfassen, brain2_complete_task zum Abhaken, brain2_move_note zum Umbenennen/Verschieben und brain2_trash_note zum sicheren Löschen in .trash/.";
 
 const TOOLS_WITH_HINTS = TOOLS.map((t) => ({
   ...t,
@@ -470,7 +782,10 @@ const TOOLS_WITH_HINTS = TOOLS.map((t) => ({
     readOnlyHint:
       t.name === "brain2_rules" ||
       t.name === "brain2_briefing" ||
-      t.name === "brain2_search",
+      t.name === "brain2_search" ||
+      t.name === "brain2_read_note" ||
+      t.name === "brain2_list_notes",
+    destructiveHint: t.name === "brain2_trash_note",
   },
 }));
 
@@ -488,7 +803,7 @@ function processMcpRequest(req) {
       result: {
         protocolVersion: params?.protocolVersion || "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "brain2-mcp", version: "0.9.19" },
+        serverInfo: { name: "brain2-mcp", version: "0.9.20" },
         instructions: MCP_INSTRUCTIONS,
       },
     };
@@ -514,8 +829,13 @@ function processMcpRequest(req) {
       if (name === "brain2_rules") text = handleRules();
       else if (name === "brain2_briefing") text = handleBriefing(args);
       else if (name === "brain2_search") text = handleSearch(args);
+      else if (name === "brain2_read_note") text = handleReadNote(args);
+      else if (name === "brain2_list_notes") text = handleListNotes(args);
       else if (name === "brain2_capture") text = handleCapture(args);
+      else if (name === "brain2_append_note") text = handleAppendNote(args);
       else if (name === "brain2_complete_task") text = handleCompleteTask(args);
+      else if (name === "brain2_move_note") text = handleMoveNote(args);
+      else if (name === "brain2_trash_note") text = handleTrashNote(args);
       else throw new Error(`Unbekanntes Tool: ${name}`);
 
       return {
