@@ -183,6 +183,7 @@ export class BrainEngine {
     processed: number;
     failed: number;
     clusters: number;
+    lastError?: string;
   }> {
     const allFiles = this.vault.listFiles();
     const allPathsSet = new Set(allFiles.map((f) => f.path));
@@ -202,9 +203,12 @@ export class BrainEngine {
 
     let processed = 0;
     let failed = 0;
+    let lastError: string | undefined;
     const filesByPath = new Map(eligibleFiles.map((f) => [f.path, f]));
     const allNotePaths = eligibleFiles.map((f) => f.path);
 
+    const totalJobs = this.data.queue.length;
+    let doneCount = 0;
     const remainingQueue = [];
     for (const job of this.data.queue) {
       if (job.nextRetryAt > nowMs) {
@@ -217,8 +221,9 @@ export class BrainEngine {
       const kind = classifyFile(file, this.data.settings.brainFolder, allPathsSet);
       if (!kind) continue;
 
+      doneCount++;
       try {
-        this.onStatus?.(`Verarbeite ${file.path}…`);
+        this.onStatus?.(`Verarbeite ${doneCount}/${totalJobs}: ${file.path}`);
         const updated = await this.processFile(file, kind, allNotePaths, nowMs);
         if (updated) {
           processed++;
@@ -226,13 +231,15 @@ export class BrainEngine {
         }
       } catch (err) {
         failed++;
+        const msg = err instanceof Error ? err.message : String(err);
+        lastError = msg;
         const attempts = job.attempts + 1;
         const backoffMs = Math.min(30 * 60 * 1000, Math.pow(2, attempts) * 15_000);
         remainingQueue.push({
           path: job.path,
           attempts,
           nextRetryAt: nowMs + backoffMs,
-          lastError: err instanceof Error ? err.message : String(err),
+          lastError: msg,
         });
       }
     }
@@ -245,7 +252,7 @@ export class BrainEngine {
 
     await this.saveState();
     this.onStatus?.("Bereit");
-    return { processed, failed, clusters: this.data.clusters.length };
+    return { processed, failed, clusters: this.data.clusters.length, lastError };
   }
 
   private async processFile(

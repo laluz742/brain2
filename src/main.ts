@@ -34,9 +34,15 @@ const obsidianHttpClient: HttpClient = async (req) => {
     body: req.body,
     throw: false,
   });
+  let parsedJson: unknown = null;
+  try {
+    parsedJson = res.json;
+  } catch {
+    parsedJson = null;
+  }
   return {
     status: res.status,
-    json: res.json,
+    json: parsedJson,
     text: res.text,
   };
 };
@@ -294,23 +300,46 @@ export default class Brain2Plugin extends Plugin {
       );
 
       const res = await engine.syncAll(Date.now());
-      this.setStatus(`Brain2 · ${res.clusters} Cluster (${provider.name})`);
+      this.setStatus(
+        res.failed && res.clusters === 0
+          ? `Brain2: Fehler (${provider.name})`
+          : `Brain2 · ${res.clusters} Cluster (${provider.name})`
+      );
       this.refreshOpenGraphViews();
 
       if (showNotice) {
-        new Notice(
-          `Brain2 aktualisiert (${provider.name}): ${res.processed} verarbeitet, ${res.clusters} Cluster${
-            res.failed ? `, ${res.failed} warten auf Wiederholung` : ""
-          }.`
-        );
+        if (res.failed > 0 && res.lastError) {
+          new Notice(
+            `Brain2 (${provider.name}): ${res.processed} OK, ${res.failed} fehlgeschlagen.\nGrund: ${res.lastError}`,
+            12000
+          );
+        } else {
+          new Notice(
+            `Brain2 aktualisiert (${provider.name}): ${res.processed} verarbeitet, ${res.clusters} Cluster.`
+          );
+        }
       }
     } catch (err) {
       this.setStatus("Brain2: Fehler");
       if (showNotice) {
-        new Notice(`Brain2 Fehler: ${err instanceof Error ? err.message : String(err)}`);
+        new Notice(`Brain2 Fehler: ${err instanceof Error ? err.message : String(err)}`, 10000);
       }
     } finally {
       this.isRunning = false;
+    }
+  }
+
+  async testProviderConnection(): Promise<void> {
+    const provider = createProvider(this.data.settings, obsidianHttpClient);
+    new Notice(`Brain2: Teste Verbindung (${provider.name})…`);
+    try {
+      const vec = await provider.embed("Kurzer Verbindungstest für Brain2.");
+      new Notice(`Brain2: Verbindung zu ${provider.name} OK! (Embedding: ${vec.length} Dimensionen)`, 6000);
+    } catch (err) {
+      new Notice(
+        `Brain2: Verbindung fehlgeschlagen (${provider.name}): ${err instanceof Error ? err.message : String(err)}`,
+        12000
+      );
     }
   }
 

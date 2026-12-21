@@ -116,6 +116,25 @@ export class Brain2SettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Ansicht & Verbindung")
+      .setDesc("Öffnet den 3D-Graph direkt (falls deine linke Obsidian-Leiste ausgeblendet ist) oder prüft deinen API-Key.")
+      .addButton((btn) =>
+        btn
+          .setButtonText("3D Graph öffnen")
+          .setCta()
+          .onClick(async () => {
+            await this.plugin.activate3DGraphView();
+          })
+      )
+      .addButton((btn) =>
+        btn
+          .setButtonText("API-Key testen")
+          .onClick(async () => {
+            await this.plugin.testProviderConnection();
+          })
+      );
+
+    new Setting(containerEl)
       .setName("Aktualisieren / Neu aufbauen")
       .setDesc(
         "„Jetzt verarbeiten“ liest nur neue/geänderte Notizen. „Alles neu aufbauen“ leert den Cache und baut alle Cluster & Namen komplett neu (z. B. nach Wechsel auf Gemini/OpenAI)."
@@ -130,7 +149,6 @@ export class Brain2SettingTab extends PluginSettingTab {
       .addButton((btn) =>
         btn
           .setButtonText("Alles neu aufbauen")
-          .setCta()
           .onClick(async () => {
             await this.plugin.runFullRebuild(true);
           })
