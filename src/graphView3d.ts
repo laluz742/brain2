@@ -193,6 +193,7 @@ export class Brain2GraphView extends ItemView {
   private showTasksInGraph = true;
   // Archiviertes ist standardmäßig sanft verblasst im Hintergrund sichtbar (nie verloren)
   private showArchivedInGraph = true;
+  private domainFilter: "all" | "work" | "personal" = "all";
   private showFocusPanel = true;
   private mobileControlsOpen = false;
   private searchQuery = "";
@@ -201,6 +202,8 @@ export class Brain2GraphView extends ItemView {
   private graphControlsEl: HTMLElement | null = null;
   private focusToggleBtnEl: HTMLButtonElement | null = null;
   private optionsToggleBtnEl: HTMLButtonElement | null = null;
+  private domainCycleBtnEl: HTMLButtonElement | null = null;
+  private domainButtons: Partial<Record<"all" | "work" | "personal", HTMLButtonElement>> = {};
   private graphContainerEl: HTMLElement | null = null;
   private focusPanelEl: HTMLElement | null = null;
   private resizerEl: HTMLElement | null = null;
@@ -282,6 +285,32 @@ export class Brain2GraphView extends ItemView {
     requestAnimationFrame(() => this.resizeCanvas());
   }
 
+  private matchesDomainPath(notePath: string): boolean {
+    if (this.domainFilter === "all") return true;
+    const workFolders = this.plugin.data.settings.workFolders ?? ["ZWP", "precise"];
+    const brainFolder = this.plugin.data.settings.brainFolder || "_brain";
+    const isPersonal = isPersonalNotePath(notePath, workFolders, brainFolder);
+    return this.domainFilter === "personal" ? isPersonal : !isPersonal;
+  }
+
+  private setDomainFilter(next: "all" | "work" | "personal"): void {
+    this.domainFilter = next;
+    (["all", "work", "personal"] as const).forEach((k) => {
+      this.domainButtons[k]?.toggleClass("is-active", k === next);
+    });
+    if (this.domainCycleBtnEl) {
+      this.domainCycleBtnEl.setText(
+        next === "work" ? "Arbeit" : next === "personal" ? "Privat" : "Alle"
+      );
+      this.domainCycleBtnEl.toggleClass("is-active", next !== "all");
+    }
+    this.selectedId = null;
+    this.selectionHistory = [];
+    this.rebuildSimulation();
+    this.renderFocusPanel();
+    this.resetCamera();
+  }
+
   private syncResponsiveState(): void {
     const compact = this.isCompactViewport();
     const isGraph = this.activeTab === "graph";
@@ -289,6 +318,7 @@ export class Brain2GraphView extends ItemView {
     this.rootEl?.toggleClass("is-mobile-device", Platform.isMobile);
 
     this.focusToggleBtnEl?.toggleClass("is-hidden", !isGraph);
+    this.domainCycleBtnEl?.toggleClass("is-hidden", !isGraph || !compact);
     this.optionsToggleBtnEl?.toggleClass("is-hidden", !isGraph || !compact);
     this.optionsToggleBtnEl?.toggleClass("is-active", this.mobileControlsOpen);
 
@@ -349,6 +379,18 @@ export class Brain2GraphView extends ItemView {
     });
     this.backBtnEl.addEventListener("click", () => this.exitFocusMode());
 
+    // Compact 1-tap domain toggle on iPhone / narrow screens (Alle -> Arbeit -> Privat)
+    this.domainCycleBtnEl = primaryRight.createEl("button", {
+      cls: "brain2-btn is-hidden",
+      text: "Alle",
+    });
+    this.domainCycleBtnEl.title = "Bereich umschalten: Alle → Arbeit → Privat";
+    this.domainCycleBtnEl.addEventListener("click", () => {
+      const order: Array<"all" | "work" | "personal"> = ["all", "work", "personal"];
+      const next = order[(order.indexOf(this.domainFilter) + 1) % order.length];
+      this.setDomainFilter(next);
+    });
+
     this.focusToggleBtnEl = primaryRight.createEl("button", {
       cls: `brain2-btn ${this.showFocusPanel ? "is-active" : ""}`,
       text: Platform.isPhone ? "Fokus" : "Fokus-Leiste",
@@ -371,6 +413,22 @@ export class Brain2GraphView extends ItemView {
     // Secondary Graph Controls (collapsible on iPhone/compact, hidden on Aufgaben/Heute tabs)
     this.graphControlsEl = toolbar.createDiv({ cls: "brain2-toolbar-extra" });
     const leftExtra = this.graphControlsEl.createDiv({ cls: "brain2-toolbar-group" });
+
+    const domainGroup = leftExtra.createDiv({ cls: "brain2-domain-group" });
+    (
+      [
+        ["all", "Alle"],
+        ["work", "Arbeit"],
+        ["personal", "Privat"],
+      ] as const
+    ).forEach(([key, label]) => {
+      const btn = domainGroup.createEl("button", {
+        cls: `brain2-btn ${this.domainFilter === key ? "is-active" : ""}`,
+        text: label,
+      });
+      btn.addEventListener("click", () => this.setDomainFilter(key));
+      this.domainButtons[key] = btn;
+    });
 
     const searchInput = leftExtra.createEl("input", {
       cls: "brain2-search",
@@ -720,15 +778,19 @@ export class Brain2GraphView extends ItemView {
     let totalOpenTasks = 0;
     const openTasksByCluster = new Map<string, number>();
     const activeNoteCountByCluster = new Map<string, number>();
+    const matchingNoteCountByCluster = new Map<string, number>();
 
     for (const c of sortedClusters) {
       let cOpen = 0;
       let cActive = 0;
+      let cMatch = 0;
       const clusterArchived = this.plugin.isProjectArchived(c.name);
       for (const p of c.notePaths) {
         noteToClusterId.set(p, c.id);
         const n = notesByPath.get(p);
         if (!n) continue;
+        if (!this.matchesDomainPath(p)) continue;
+        cMatch++;
         const noteArchived = clusterArchived || this.plugin.isNoteArchived(p);
         if (!noteArchived) {
           cActive++;
@@ -737,18 +799,23 @@ export class Brain2GraphView extends ItemView {
           ).length;
         }
       }
+      matchingNoteCountByCluster.set(c.id, cMatch);
       activeNoteCountByCluster.set(c.id, cActive);
       openTasksByCluster.set(c.id, cOpen);
       totalOpenTasks += cOpen;
     }
 
-    const visibleClusters = sortedClusters.filter(
-      (c) =>
+    const visibleClusters = sortedClusters.filter((c) => {
+      if (this.domainFilter !== "all" && (matchingNoteCountByCluster.get(c.id) ?? 0) === 0) {
+        return false;
+      }
+      return (
         this.showArchivedInGraph ||
         this.graphMode === "task" ||
         Boolean(this.searchQuery) ||
         (activeNoteCountByCluster.get(c.id) ?? 0) > 0
-    );
+      );
+    });
 
     const workFolders = this.plugin.data.settings.workFolders ?? ["ZWP", "precise"];
     const brainFolder = this.plugin.data.settings.brainFolder || "_brain";
@@ -758,14 +825,15 @@ export class Brain2GraphView extends ItemView {
         this.plugin.isProjectArchived(c.name) || (activeNoteCountByCluster.get(c.id) ?? 0) === 0;
       const openCount = openTasksByCluster.get(c.id) ?? 0;
 
+      const domainPaths = c.notePaths.filter((p) => this.matchesDomainPath(p));
       let personalNoteCount = 0;
-      for (const p of c.notePaths) {
+      for (const p of domainPaths) {
         if (isPersonalNotePath(p, workFolders, brainFolder)) {
           personalNoteCount++;
         }
       }
       const isClusterPersonal =
-        c.notePaths.length > 0 && personalNoteCount >= Math.ceil(c.notePaths.length * 0.5);
+        domainPaths.length > 0 && personalNoteCount >= Math.ceil(domainPaths.length * 0.5);
 
       const focusScore = isClusterArchived
         ? 0.05
@@ -792,8 +860,8 @@ export class Brain2GraphView extends ItemView {
       clusterAnchorById.set(c.id, anchor);
 
       const shownNoteCount = this.showArchivedInGraph
-        ? c.notePaths.length
-        : activeNoteCountByCluster.get(c.id) ?? c.notePaths.length;
+        ? domainPaths.length
+        : activeNoteCountByCluster.get(c.id) ?? domainPaths.length;
 
       this.simClusters.push({
         id: c.id,
@@ -1170,6 +1238,7 @@ export class Brain2GraphView extends ItemView {
       }
     } else {
       for (const note of notesByPath.values()) {
+        if (!this.matchesDomainPath(note.path)) continue;
         notesToShow.push(note);
         visibleNotePaths.add(note.path);
       }
@@ -1378,6 +1447,7 @@ export class Brain2GraphView extends ItemView {
     }> = [];
 
     for (const note of Object.values(this.plugin.data.notes)) {
+      if (!this.matchesDomainPath(note.path)) continue;
       if (this.plugin.isNoteArchived(note.path) || this.plugin.isNoteReference(note.path)) continue;
       const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
       if (this.plugin.isProjectArchived(clusterName)) continue;

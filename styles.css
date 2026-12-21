@@ -70,6 +70,27 @@
   padding: 4px 8px;
 }
 
+.brain2-domain-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.brain2-domain-group .brain2-btn {
+  padding: 3px 8px;
+  border: none;
+  background: transparent;
+}
+
+.brain2-domain-group .brain2-btn.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
 .brain2-search {
   font-size: 12px;
   padding: 3px 8px;
