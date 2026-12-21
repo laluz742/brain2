@@ -1319,6 +1319,7 @@ export class Brain2GraphView extends ItemView {
     if (activeCluster) {
       for (const note of notesByPath.values()) {
         if (noteToClusterId.get(note.path) === activeCluster.id) {
+          if (!this.matchesDomainPath(note.path)) continue;
           notesToShow.push(note);
           visibleNotePaths.add(note.path);
         }
@@ -1330,14 +1331,14 @@ export class Brain2GraphView extends ItemView {
         const bIn = visibleNotePaths.has(e.to);
         if (aIn && !bIn) {
           const other = notesByPath.get(e.to);
-          if (other) {
+          if (other && this.matchesDomainPath(other.path)) {
             notesToShow.push(other);
             visibleNotePaths.add(other.path);
             bridgeCount++;
           }
         } else if (bIn && !aIn) {
           const other = notesByPath.get(e.from);
-          if (other) {
+          if (other && this.matchesDomainPath(other.path)) {
             notesToShow.push(other);
             visibleNotePaths.add(other.path);
             bridgeCount++;

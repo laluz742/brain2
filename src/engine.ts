@@ -207,6 +207,28 @@ function extractExcalidrawPlainText(markdown: string): string {
     .trim();
 }
 
+export function classifyDomainBucket(
+  notePath: string,
+  workFolders: string[] = ["ZWP", "precise"]
+): "work" | "personal" | "neutral" {
+  const lower = notePath.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+  if (lower === "clippings" || lower.startsWith("clippings/")) {
+    return "neutral";
+  }
+  if (lower === "precise" || lower.startsWith("precise/")) {
+    return "personal";
+  }
+  const folders = (workFolders.length > 0 ? workFolders : ["ZWP", "precise"])
+    .map((f) => f.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").trim().toLowerCase())
+    .filter(Boolean);
+  for (const wf of folders) {
+    if (lower === wf || lower.startsWith(`${wf}/`)) {
+      return "work";
+    }
+  }
+  return "personal";
+}
+
 export function isBrainGeneratedMarkdown(markdown: string): boolean {
   const fmMatch = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!fmMatch) return false;
@@ -357,7 +379,15 @@ export class BrainEngine {
 
     this.data.queue = remainingQueue;
 
-    if (dirty || this.data.clusters.length === 0) {
+    const workFolders = this.data.settings.workFolders ?? ["ZWP", "precise"];
+    const hasMixedDomainCluster = this.data.clusters.some((c) => {
+      const buckets = new Set(
+        c.notePaths.map((p) => classifyDomainBucket(p, workFolders))
+      );
+      return buckets.size > 1;
+    });
+
+    if (dirty || this.data.clusters.length === 0 || hasMixedDomainCluster) {
       await this.rebuildGraphAndBrain(nowMs);
     }
 
@@ -546,7 +576,33 @@ export class BrainEngine {
       this.data.savedAssociations ?? []
     );
 
-    const communities = detectCommunities(notes, edges);
+    const workFolders = this.data.settings.workFolders ?? ["ZWP", "precise"];
+    const bucketedNotes: Record<"work" | "personal" | "neutral", IndexedNote[]> = {
+      work: [],
+      personal: [],
+      neutral: [],
+    };
+    for (const n of notes) {
+      bucketedNotes[classifyDomainBucket(n.path, workFolders)].push(n);
+    }
+
+    const communities = new Map<string, string[]>();
+    for (const bucket of ["work", "personal", "neutral"] as const) {
+      const subNotes = bucketedNotes[bucket];
+      if (subNotes.length === 0) continue;
+      const subComms = detectCommunities(subNotes, edges);
+      for (const [key, members] of subComms.entries()) {
+        // Keep exact key if it is an explicit pinnedCluster name, otherwise namespace by bucket
+        const isPinned = members.some((p) => notesByPath.get(p)?.pinnedCluster?.trim() === key);
+        const mergedKey = isPinned ? key : `${bucket}::${key}`;
+        const existingMembers = communities.get(mergedKey);
+        if (existingMembers) {
+          existingMembers.push(...members);
+        } else {
+          communities.set(mergedKey, [...members]);
+        }
+      }
+    }
     const matched = matchStableClusters(
       communities,
       this.data.clusters,
