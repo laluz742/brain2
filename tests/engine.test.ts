@@ -506,4 +506,30 @@ describe("Brain2 Core Engine", () => {
     const unsureInbox = mk("@inbox/Steuer.md", "Steuererklärung", [0.57, 0.57, 0.57], []);
     expect(pickDynamicFolderForInboxNote(unsureInbox, existing, "@inbox", "_brain")).toBeNull();
   });
+
+  it("never indexes files inside the configured brainFolder (case/slash-insensitive) or brain_generated notes", async () => {
+    const { classifyFile, isBrainGeneratedMarkdown } = await import("../src/engine");
+    const paths = new Set([
+      "Brain/Cluster/Vevin MCP Dokumentation.md",
+      "brain/Heute.md",
+      ".trash/Alte Notiz.md",
+      "ZWP/Echte Notiz.md",
+    ]);
+
+    expect(
+      classifyFile({ path: "Brain/Cluster/Vevin MCP Dokumentation.md", extension: "md", mtime: 1 }, "brain", paths)
+    ).toBeNull();
+    expect(
+      classifyFile({ path: "brain/Heute.md", extension: "md", mtime: 1 }, "/Brain/", paths)
+    ).toBeNull();
+    expect(
+      classifyFile({ path: ".trash/Alte Notiz.md", extension: "md", mtime: 1 }, "_brain", paths)
+    ).toBeNull();
+    expect(
+      classifyFile({ path: "ZWP/Echte Notiz.md", extension: "md", mtime: 1 }, "brain", paths)
+    ).toBe("note");
+
+    expect(isBrainGeneratedMarkdown("---\nbrain_generated: true\ncluster_id: c1\n---\n# Test")).toBe(true);
+    expect(isBrainGeneratedMarkdown("---\ntags: [vevin]\n---\n# Echte Notiz")).toBe(false);
+  });
 });

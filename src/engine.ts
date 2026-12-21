@@ -207,16 +207,27 @@ function extractExcalidrawPlainText(markdown: string): string {
     .trim();
 }
 
+export function isBrainGeneratedMarkdown(markdown: string): boolean {
+  const fmMatch = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!fmMatch) return false;
+  return /^\s*brain_generated\s*:\s*true\s*$/im.test(fmMatch[1]);
+}
+
 export function classifyFile(
   file: VaultFileInfo,
   brainFolder: string,
   allPathsSet: Set<string>
 ): NoteKind | null {
-  const prefix = `${brainFolder.replace(/\/+$/, "")}/`;
-  const lower = file.path.toLowerCase();
+  const cleanBrain = (brainFolder || "_brain")
+    .replace(/\\/g, "/")
+    .replace(/^\/+|\/+$/g, "")
+    .trim()
+    .toLowerCase();
+  const lower = file.path.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
   if (
-    file.path.startsWith(prefix) ||
-    file.path.startsWith(".obsidian/") ||
+    (cleanBrain && (lower === cleanBrain || lower.startsWith(`${cleanBrain}/`))) ||
+    lower.startsWith(".obsidian/") ||
+    lower.startsWith(".trash/") ||
     lower === "_today.md"
   ) {
     return null;
@@ -372,6 +383,13 @@ export class BrainEngine {
 
     if (kind === "note") {
       markdownText = await this.vault.readText(file.path);
+      if (isBrainGeneratedMarkdown(markdownText)) {
+        if (this.data.notes[file.path]) {
+          delete this.data.notes[file.path];
+          return true;
+        }
+        return false;
+      }
       contentHash = hashString(markdownText);
       const parsedLinks = extractLinksAndBreadcrumbs(markdownText, allNotePaths);
       explicitLinks = parsedLinks.explicitLinks;
