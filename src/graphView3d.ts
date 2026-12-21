@@ -90,26 +90,23 @@ const PERSONAL_STOPS: Array<{ t: number; rgb: RGB }> = [
 
 function isPersonalNotePath(
   notePath: string,
-  tags: string[] = [],
-  personalFolder = "@me",
-  extraPersonalTags: string[] = []
+  workFolders: string[] = ["ZWP", "precise"],
+  brainFolder = "_brain"
 ): boolean {
-  const folder = personalFolder.replace(/^\/+|\/+$/g, "").trim().toLowerCase() || "@me";
   const lowerPath = notePath.replace(/^\/+/, "").toLowerCase();
-  if (lowerPath === folder || lowerPath.startsWith(`${folder}/`)) {
-    return true;
+  const cleanBrain = brainFolder.replace(/^\/+|\/+$/g, "").trim().toLowerCase() || "_brain";
+  if (lowerPath === cleanBrain || lowerPath.startsWith(`${cleanBrain}/`)) {
+    return false;
   }
-
-  const lowerTags = tags.map((t) => t.toLowerCase());
-  const explicitTags = [
-    "privat",
-    "personal",
-    ...extraPersonalTags.map((t) => t.replace(/^#/, "").trim().toLowerCase()).filter(Boolean),
-  ];
-  for (const kw of explicitTags) {
-    if (lowerTags.some((t) => t === kw || t.startsWith(`${kw}/`))) return true;
+  const folders = (workFolders.length > 0 ? workFolders : ["ZWP", "precise"])
+    .map((f) => f.replace(/^\/+|\/+$/g, "").trim().toLowerCase())
+    .filter(Boolean);
+  for (const wf of folders) {
+    if (lowerPath === wf || lowerPath.startsWith(`${wf}/`)) {
+      return false; // Work (ZWP, precise, ...)
+    }
   }
-  return false;
+  return true; // Everything else outside _brain is Personal
 }
 
 const ARCHIVED_RGB: RGB = [58, 64, 96]; // #3a4060 sanft verblasstes Nacht-Indigo
@@ -753,8 +750,8 @@ export class Brain2GraphView extends ItemView {
         (activeNoteCountByCluster.get(c.id) ?? 0) > 0
     );
 
-    const personalFolder = this.plugin.data.settings.personalFolder || "@me";
-    const extraPersonal = this.plugin.data.settings.personalTags ?? [];
+    const workFolders = this.plugin.data.settings.workFolders ?? ["ZWP", "precise"];
+    const brainFolder = this.plugin.data.settings.brainFolder || "_brain";
     const totalC = Math.max(1, visibleClusters.length);
     visibleClusters.forEach((c, idx) => {
       const isClusterArchived =
@@ -763,8 +760,7 @@ export class Brain2GraphView extends ItemView {
 
       let personalNoteCount = 0;
       for (const p of c.notePaths) {
-        const n = notesByPath.get(p);
-        if (n && isPersonalNotePath(n.path, n.tags ?? [], personalFolder, extraPersonal)) {
+        if (isPersonalNotePath(p, workFolders, brainFolder)) {
           personalNoteCount++;
         }
       }
@@ -1203,12 +1199,7 @@ export class Brain2GraphView extends ItemView {
               .filter((e) => !e.task.done);
 
       const isBridge = activeCluster !== null && cid !== activeCluster.id;
-      const isPersonalNote = isPersonalNotePath(
-        note.path,
-        note.tags ?? [],
-        personalFolder,
-        extraPersonal
-      );
+      const isPersonalNote = isPersonalNotePath(note.path, workFolders, brainFolder);
       const noteFocusScore = isNoteArch
         ? 0.05
         : isNoteRef

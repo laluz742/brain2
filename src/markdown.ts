@@ -406,9 +406,12 @@ export function buildAgentRulesMarkdown(
   nowMs: number,
   archivedProjects: Set<string> = new Set(),
   projectTags: string[] = [],
-  personalFolder = "@me"
+  workFolders: string[] = ["ZWP", "precise"]
 ): string {
-  const privDir = personalFolder.replace(/^\/+|\/+$/g, "").trim() || "@me";
+  const cleanWork = (workFolders.length > 0 ? workFolders : ["ZWP", "precise"])
+    .map((f) => f.replace(/^\/+|\/+$/g, "").trim())
+    .filter(Boolean);
+  const workListMd = cleanWork.map((f) => `\`${f}/\``).join(" und ");
   const activeClusters = clusters
     .filter((c) => !archivedProjects.has(c.name))
     .sort((a, b) => b.prominence - a.prominence);
@@ -442,23 +445,23 @@ export function buildAgentRulesMarkdown(
     `updated: ${formatIsoDate(nowMs)}`,
     "---",
     "",
-    "# Brain2 – Regeln für KI-Agenten (Arbeit & Privat)",
+    "# Brain2 – Regeln für KI-Agenten (Beruf & Privat)",
     "",
-    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)}. Dieses Second Brain trennt sauber zwischen **Arbeit** (\`ZWP/\`) und **Privat** (\`${privDir}/\`) — inklusive Hauptzweig **Sport** unter \`${privDir}/_wkt/\`.`,
+    `> Automatisch aktualisiert am ${formatIsoDate(nowMs)}. Dieses Second Brain trennt sauber zwischen **Beruf** (${workListMd}) und **Privat** (alles andere außerhalb von \`${brainFolder}/\`).`,
     "",
     "## 1. Vault-Struktur & Ablageorte (WICHTIG)",
-    "- **Arbeit / Beruf (`ZWP/`):** Berufliche Notizen, Projekte, Meetings und Aufgaben. Neue Einträge aus Chats in `Inbox/YYYY-MM-DD Titel.md` (oder direkt passend unter `ZWP/`) ablegen.",
-    `- **Privat (\`${privDir}/\`):** Alle privaten Lebensbereiche (Familie, Tochter, Liebe, Zuhause, Rezepte, Musik/Gitarre, Ziele, Urlaub). Neue private Einträge direkt unter \`${privDir}/YYYY-MM-DD Titel.md\` ablegen — Brain2 stellt alles unter \`${privDir}/\` automatisch mit warmen Farben & runden Formen dar.`,
-    `- **Sport & Workouts (\`${privDir}/_wkt/\`):** Eigener Hauptzweig unter \`${privDir}/\` für schnellen Zugriff am iPhone. Workoutplanung, Trainings-Ergebnisse, Zyklen, Maximalwerte (PRs) und Entwicklung immer direkt in \`${privDir}/_wkt/\` ablegen.`,
+    `- **Beruflich (${workListMd}):** Alles unter ${workListMd} ist beruflich (kühle Farben & architektonische 3D-Formen). Neue berufliche Einträge passend unter \`${cleanWork[0] || "ZWP"}/\` oder in \`${cleanWork[0] || "ZWP"}/Inbox/\` ablegen.`,
+    `- **Privat (alles andere außer \`${brainFolder}/\`):** Alle übrigen Ordner und Notizen sind automatisch privat (warme Farben & runde 3D-Sphären) — z. B. Sport/Workouts (\`_wkt/\`), Familie, Liebe, Zuhause, Rezepte, Musik/Gitarre, Ziele, Urlaub.`,
+    "- **Sport & Workouts (`_wkt/`):** Eigener Hauptzweig für schnellen Zugriff am iPhone. Workoutplanung, Trainings-Ergebnisse, Zyklen, Maximalwerte (PRs) und Entwicklung direkt unter `_wkt/` ablegen.",
     "- **Bestehende Notizen nicht blind überschreiben.** Vor dem Speichern per `brain2_search` prüfen, ob passende Notizen existieren, und per `[[Notiztitel]]` verlinken.",
     "- **Kein Projekt-/Aufgaben-Zwang im Privaten:** Ideen, Rezepte, Song-Skizzen, Momente oder Trainings-Logs brauchen weder Projekt noch Aufgaben — passende `#Tags` reichen.",
     `- **Aktuelles Briefing lesen:** Für den Tagesfokus zuerst \`${brainFolder}/Heute.md\` und \`${brainFolder}/Fokus.md\` lesen.`,
     "",
-    "## 2. Hinweise für Sport & weitere Lebensbereiche",
-    `- **Sport, Workouts & Entwicklung (\`${privDir}/_wkt/\`, \`#sport\`, \`#training\`, \`#zyklus\`, \`#pr\`):**`,
+    "## 2. Hinweise für Sport & weitere private Bereiche",
+    "- **Sport, Workouts & Entwicklung (`_wkt/`, `#sport`, `#training`, `#zyklus`, `#pr`):**",
     "  - Trainingsplanung, Einheiten, Zyklen und Maximalwerte (PRs) mit Datum (`YYYY-MM-DD`) und klaren, auswertbaren Zahlen (Übung · Gewicht · Sätze×Wdh. · Notiz) als kompakte Liste oder Tabelle ablegen.",
     "  - Neue Einheiten per `[[Trainingszyklus ...]]` verknüpfen, damit Fortschritte & Trends über Wochen auswertbar bleiben.",
-    `- **Weitere private Themen (\`${privDir}/\`):** Familie/Tochter, Liebe, Zuhause, Rezepte, Musik/Gitarre, Ziele, Urlaub — frei nach Bedarf mit natürlichen \`#Tags\`.`,
+    "- **Weitere private Themen:** Familie/Tochter, Liebe, Zuhause, Rezepte, Musik/Gitarre, Ziele, Urlaub — frei nach Bedarf mit natürlichen `#Tags`.",
     "",
     "## 3. Notiz-Vorlage für neue Einträge (`Inbox/`)",
     "```markdown",

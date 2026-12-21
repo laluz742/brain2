@@ -149,34 +149,20 @@ export class Brain2SettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Privat-Ordner (warme Farben & runde Formen)")
+      .setName("Berufs-Ordner (kühle Farben & technische Formen)")
       .setDesc(
-        "Alles in diesem Hauptordner (Standard: @me) wird klar als Privat erkannt — getrennt von Arbeit (z. B. ZWP)."
+        "Kommagetrennte Hauptordner für Beruf/Arbeit (Standard: ZWP, precise). Alles andere außerhalb von _brain wird automatisch als Privat (warme Farben & runde Formen) dargestellt."
       )
       .addText((text) =>
         text
-          .setPlaceholder("@me")
-          .setValue(this.plugin.data.settings.personalFolder || "@me")
+          .setPlaceholder("ZWP, precise")
+          .setValue((this.plugin.data.settings.workFolders ?? ["ZWP", "precise"]).join(", "))
           .onChange(async (value) => {
-            this.plugin.data.settings.personalFolder = value.replace(/^\/+|\/+$/g, "").trim() || "@me";
-            await this.plugin.saveBrainData();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("Zusätzliche Privat-Tags (optional)")
-      .setDesc(
-        "Kommagetrennte Tags (z. B. privat, familie, sport), die auch außerhalb des Privat-Ordners als Privat markiert werden."
-      )
-      .addText((text) =>
-        text
-          .setPlaceholder("privat, familie, sport")
-          .setValue((this.plugin.data.settings.personalTags ?? []).join(", "))
-          .onChange(async (value) => {
-            this.plugin.data.settings.personalTags = value
+            const parsed = value
               .split(",")
-              .map((s) => s.replace(/^#/, "").trim())
+              .map((s) => s.replace(/^\/+|\/+$/g, "").trim())
               .filter(Boolean);
+            this.plugin.data.settings.workFolders = parsed.length > 0 ? parsed : ["ZWP", "precise"];
             await this.plugin.saveBrainData();
           })
       );

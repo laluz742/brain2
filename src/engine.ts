@@ -573,7 +573,7 @@ export class BrainEngine {
       nowMs,
       archivedProjectsSet,
       this.data.settings.projectTags ?? [],
-      this.data.settings.personalFolder || "@me"
+      this.data.settings.workFolders ?? ["ZWP", "precise"]
     );
     await this.vault.writeBrainFile(`${brainDir}/AGENT_RULES.md`, agentRulesMd);
 

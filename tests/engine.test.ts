@@ -110,10 +110,11 @@ describe("Brain2 Core Engine", () => {
       expect(p.startsWith("_brain/")).toBe(true);
     }
 
-    // Verify AGENT_RULES.md is generated and documents ZWP / @me / @me/_wkt
+    // Verify AGENT_RULES.md is generated and documents ZWP/ & precise/ vs Privat
     const rulesRaw = files.get("_brain/AGENT_RULES.md")?.content ?? "";
-    expect(rulesRaw).toContain("@me/_wkt");
-    expect(rulesRaw).toContain("#sport");
+    expect(rulesRaw).toContain("`ZWP/`");
+    expect(rulesRaw).toContain("`precise/`");
+    expect(rulesRaw).toContain("_wkt/");
 
     // Verify Fokus.md & Aufgaben.md contain the urgent task
     const fokus = files.get("_brain/Fokus.md")?.content ?? "";
