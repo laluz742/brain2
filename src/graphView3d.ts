@@ -1,4 +1,4 @@
-import { ItemView, Platform, setIcon, WorkspaceLeaf } from "obsidian";
+import { ItemView, MarkdownRenderer, Platform, setIcon, WorkspaceLeaf } from "obsidian";
 import {
   drawPolyhedron3D,
   MESH_CLUSTER,
@@ -238,7 +238,7 @@ export class Brain2GraphView extends ItemView {
   private showTasksInGraph = true;
   // Archiviertes ist standardmäßig sanft verblasst im Hintergrund sichtbar (nie verloren)
   private showArchivedInGraph = true;
-  private domainFilter: "all" | "work" | "personal" = "all";
+  private domainFilter: "all" | "work" | "personal" = "work";
   private showFocusPanel = true;
   private mobileControlsOpen = false;
   private searchQuery = "";
@@ -310,7 +310,7 @@ export class Brain2GraphView extends ItemView {
   }
 
   getDisplayText(): string {
-    return "Brain2";
+    return "brain²";
   }
 
   getIcon(): string {
@@ -438,20 +438,60 @@ export class Brain2GraphView extends ItemView {
     const primaryRow = toolbar.createDiv({ cls: "brain2-toolbar-primary" });
     const tabsGroup = primaryRow.createDiv({ cls: "brain2-toolbar-group" });
 
-    this.tabGraphBtnEl = this.createIconBtn(tabsGroup, "orbit", "3D Graph", {
-      label: "Graph",
+    this.tabTodayBtnEl = this.createIconBtn(tabsGroup, "sun", "Heute & Synthese");
+    this.tabTasksBtnEl = this.createIconBtn(tabsGroup, "list-checks", "Aufgaben");
+    this.tabGraphBtnEl = this.createIconBtn(tabsGroup, "waypoints", "3D Graph", {
       cls: "is-active",
     });
-    this.tabTasksBtnEl = this.createIconBtn(tabsGroup, "list-checks", "Aufgaben", {
-      label: "Aufgaben",
-    });
-    this.tabTodayBtnEl = this.createIconBtn(tabsGroup, "sun", "Heute & Synthese", {
-      label: "Heute",
-    });
+    // Bespoke minimalist 3D polyhedron-constellation SVG matching brain²'s 3D graph
+    const graphIconSlot = this.tabGraphBtnEl.querySelector(".brain2-btn-icon");
+    if (graphIconSlot) {
+      graphIconSlot.empty();
+      const svgNs = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNs, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.85");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
 
-    this.tabGraphBtnEl.addEventListener("click", () => this.switchTab("graph"));
-    this.tabTasksBtnEl.addEventListener("click", () => this.switchTab("tasks"));
+      const addEl = (tag: string, attrs: Record<string, string>) => {
+        const el = document.createElementNS(svgNs, tag);
+        for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+        svg.appendChild(el);
+      };
+
+      // Central 3D hexagonal polyhedron node
+      addEl("polygon", { points: "11.5,7.8 15.2,9.95 15.2,14.25 11.5,16.4 7.8,14.25 7.8,9.95" });
+      // Delicate constellation links
+      addEl("line", { x1: "14.6", y1: "9.4", x2: "17.7", y2: "6.5" });
+      addEl("line", { x1: "8.4", y1: "9.6", x2: "5.7", y2: "7.3" });
+      addEl("line", { x1: "14.6", y1: "14.7", x2: "17.7", y2: "17.6" });
+      // Satellite nodes
+      addEl("circle", { cx: "19.2", cy: "5.2", r: "1.9" });
+      addEl("circle", { cx: "4.4", cy: "6.2", r: "1.7" });
+      addEl("circle", { cx: "19.1", cy: "18.8", r: "1.6" });
+
+      graphIconSlot.appendChild(svg);
+    }
+
     this.tabTodayBtnEl.addEventListener("click", () => this.switchTab("today"));
+    this.tabTasksBtnEl.addEventListener("click", () => this.switchTab("tasks"));
+    this.tabGraphBtnEl.addEventListener("click", () => this.switchTab("graph"));
+
+    tabsGroup.createSpan({ cls: "brain2-toolbar-sep" });
+
+    const syncBtn = this.createIconBtn(
+      tabsGroup,
+      "refresh-cw",
+      "Aktualisieren (nur neue/geänderte Notizen verarbeiten)"
+    );
+    syncBtn.addEventListener("click", async () => {
+      syncBtn.disabled = true;
+      await this.plugin.runSync(true);
+      syncBtn.disabled = false;
+    });
 
     const primaryRight = primaryRow.createDiv({ cls: "brain2-toolbar-group" });
 
@@ -468,10 +508,11 @@ export class Brain2GraphView extends ItemView {
       { cls: "is-hidden" }
     );
     this.domainCycleBtnEl.addEventListener("click", () => {
-      const order: Array<"all" | "work" | "personal"> = ["all", "work", "personal"];
+      const order: Array<"all" | "work" | "personal"> = ["work", "personal", "all"];
       const next = order[(order.indexOf(this.domainFilter) + 1) % order.length];
       this.setDomainFilter(next);
     });
+    this.updateDomainCycleIcon();
 
     this.focusToggleBtnEl = this.createIconBtn(
       primaryRight,
@@ -502,9 +543,9 @@ export class Brain2GraphView extends ItemView {
     const domainGroup = leftExtra.createDiv({ cls: "brain2-domain-group" });
     (
       [
-        ["all", "layers", "Alle Bereiche"],
         ["work", "briefcase", "Arbeit (ZWP)"],
         ["personal", "heart", "Privat (inkl. precise)"],
+        ["all", "layers", "Alle Bereiche"],
       ] as const
     ).forEach(([key, iconName, tip]) => {
       const btn = this.createIconBtn(domainGroup, iconName, tip, {
@@ -541,7 +582,7 @@ export class Brain2GraphView extends ItemView {
       }
     });
 
-    this.statusLabelEl = leftExtra.createSpan({ cls: "brain2-pill-status", text: "Brain2" });
+    this.statusLabelEl = leftExtra.createSpan({ cls: "brain2-pill-status", text: "brain²" });
 
     const rightGroup = this.graphControlsEl.createDiv({ cls: "brain2-toolbar-group" });
 
@@ -589,17 +630,6 @@ export class Brain2GraphView extends ItemView {
 
     const resetBtn = this.createIconBtn(rightGroup, "crosshair", "Kamera zentrieren");
     resetBtn.addEventListener("click", () => this.resetCamera());
-
-    const syncBtn = this.createIconBtn(
-      rightGroup,
-      "refresh-cw",
-      "Aktualisieren (nur neue/geänderte Notizen verarbeiten)"
-    );
-    syncBtn.addEventListener("click", async () => {
-      syncBtn.disabled = true;
-      await this.plugin.runSync(true);
-      syncBtn.disabled = false;
-    });
 
     const rebuildBtn = this.createIconBtn(
       rightGroup,
@@ -3141,18 +3171,15 @@ export class Brain2GraphView extends ItemView {
         await this.app.workspace.openLinkText(`${brainDir}/Synthese.md`, "", false);
       });
 
-      const bodyEl = synthSec.createDiv({ cls: "brain2-synth-body" });
-      for (const line of lastSynth.markdown.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        if (trimmed.startsWith("## ")) {
-          bodyEl.createEl("h4", { cls: "brain2-synth-h", text: trimmed.slice(3) });
-        } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-          bodyEl.createDiv({ cls: "brain2-synth-bullet", text: `• ${trimmed.slice(2)}` });
-        } else {
-          bodyEl.createDiv({ cls: "brain2-synth-p", text: trimmed });
-        }
-      }
+      const bodyEl = synthSec.createDiv({ cls: "brain2-synth-body markdown-rendered" });
+      const brainDir = this.plugin.data.settings.brainFolder.replace(/\/+$/, "");
+      void MarkdownRenderer.render(
+        this.app,
+        lastSynth.markdown,
+        bodyEl,
+        `${brainDir}/Synthese.md`,
+        this
+      );
     } else {
       synthSec.createDiv({
         cls: "brain2-today-sub",

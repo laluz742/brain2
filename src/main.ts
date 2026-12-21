@@ -48,11 +48,22 @@ const obsidianHttpClient: HttpClient = async (req) => {
   };
 };
 
+function getMostRecentMonday0400Ms(nowMs = Date.now()): number {
+  const d = new Date(nowMs);
+  const daysSinceMonday = (d.getDay() + 6) % 7; // Mon=0, Tue=1, ..., Sun=6
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - daysSinceMonday, 4, 0, 0, 0);
+  if (nowMs < monday.getTime()) {
+    monday.setDate(monday.getDate() - 7);
+  }
+  return monday.getTime();
+}
+
 export default class Brain2Plugin extends Plugin {
   data!: BrainPersistedData;
   private statusEl: HTMLElement | null = null;
   private debounceTimer: number | null = null;
   private isRunning = false;
+  private synthesisRunning = false;
 
   async onload(): Promise<void> {
     await this.loadBrainData();
@@ -66,10 +77,10 @@ export default class Brain2Plugin extends Plugin {
 
     this.statusEl = this.addStatusBarItem();
     this.statusEl.addClass("brain2-status");
-    this.setStatus("Brain2 bereit");
+    this.setStatus("brain² bereit");
 
     // Primary ribbon icon opens the interactive 3D Network Graph
-    this.addRibbonIcon("brain", "Brain2: 3D Graph öffnen", async () => {
+    this.addRibbonIcon("brain", "brain²: 3D Graph öffnen", async () => {
       await this.activate3DGraphView();
     });
 
@@ -131,13 +142,17 @@ export default class Brain2Plugin extends Plugin {
         window.setTimeout(() => {
           void this.runSync(false);
         }, 4000);
+        window.setTimeout(() => {
+          void this.maybeRunScheduledWeeklySynthesis();
+        }, 10000);
       }
     });
 
-    // Every 30 min: refresh dynamic priorities locally (0 API cost)
+    // Every 30 min: refresh dynamic priorities locally + check Monday 04:00 weekly synthesis schedule
     this.registerInterval(
       window.setInterval(() => {
         this.refreshOpenGraphViews();
+        void this.maybeRunScheduledWeeklySynthesis();
       }, 30 * 60 * 1000)
     );
   }
@@ -531,55 +546,79 @@ export default class Brain2Plugin extends Plugin {
     }
   }
 
+  private async maybeRunScheduledWeeklySynthesis(): Promise<void> {
+    if (!this.isAutoProcessEnabledOnThisDevice()) return;
+    if (this.synthesisRunning) return;
+    if (Object.keys(this.data.notes).length < 3) return;
+
+    const lastMonday0400 = getMostRecentMonday0400Ms(Date.now());
+    const lastGeneratedAt = this.data.lastSynthesis?.generatedAt ?? 0;
+    if (lastGeneratedAt >= lastMonday0400) return;
+
+    try {
+      await this.runWeeklySynthesis(false);
+    } catch {
+      // Silent background retry on next check
+    }
+  }
+
   async runWeeklySynthesis(showNotice: boolean = true): Promise<string> {
-    const provider = createProvider(this.data.settings, obsidianHttpClient);
-    const nowMs = Date.now();
-    const cutoff = nowMs - 14 * 24 * 60 * 60 * 1000;
+    if (this.synthesisRunning) {
+      return this.data.lastSynthesis?.markdown ?? "";
+    }
+    this.synthesisRunning = true;
+    try {
+      const provider = createProvider(this.data.settings, obsidianHttpClient);
+      const nowMs = Date.now();
+      const cutoff = nowMs - 14 * 24 * 60 * 60 * 1000;
 
-    const recentNotes = Object.values(this.data.notes)
-      .filter((n) => !this.isNoteArchived(n.path))
-      .sort((a, b) => b.mtime - a.mtime);
+      const recentNotes = Object.values(this.data.notes)
+        .filter((n) => !this.isNoteArchived(n.path))
+        .sort((a, b) => b.mtime - a.mtime);
 
-    const inWindow = recentNotes.filter((n) => n.mtime >= cutoff);
-    const chosen = (inWindow.length >= 3 ? inWindow : recentNotes).slice(0, 30);
+      const inWindow = recentNotes.filter((n) => n.mtime >= cutoff);
+      const chosen = (inWindow.length >= 3 ? inWindow : recentNotes).slice(0, 30);
 
-    const entries = chosen.map((n) => {
-      const openCount = n.tasks.filter((t) => !t.done).length;
-      const tagsStr = n.tags?.length ? ` [${n.tags.map((g) => `#${g}`).join(", ")}]` : "";
-      return `${n.title}${tagsStr}: ${n.summary || "(keine Kurzfassung)"}${
-        openCount ? ` (${openCount} offene Aufgaben)` : ""
-      }`;
-    });
+      const entries = chosen.map((n) => {
+        const openCount = n.tasks.filter((t) => !t.done).length;
+        const tagsStr = n.tags?.length ? ` [${n.tags.map((g) => `#${g}`).join(", ")}]` : "";
+        return `${n.title}${tagsStr}: ${n.summary || "(keine Kurzfassung)"}${
+          openCount ? ` (${openCount} offene Aufgaben)` : ""
+        }`;
+      });
 
-    if (showNotice) new Notice(`Brain2: Erstelle Muster- & Wochen-Synthese (${provider.name})…`);
+      if (showNotice) new Notice(`brain²: Erstelle Muster- & Wochen-Synthese (${provider.name})…`);
 
-    const d = new Date(nowMs);
-    const isoToday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-      d.getDate()
-    ).padStart(2, "0")}`;
+      const d = new Date(nowMs);
+      const isoToday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate()
+      ).padStart(2, "0")}`;
 
-    const body = await provider.synthesizePeriod(entries, isoToday);
-    const fullMd = [
-      "---",
-      "brain_generated: true",
-      `updated: ${isoToday}`,
-      "---",
-      "",
-      `# Wochen-Synthese · ${isoToday}`,
-      "",
-      body,
-      "",
-    ].join("\n");
+      const body = await provider.synthesizePeriod(entries, isoToday);
+      const fullMd = [
+        "---",
+        "brain_generated: true",
+        `updated: ${isoToday}`,
+        "---",
+        "",
+        `# Wochen-Synthese · ${isoToday}`,
+        "",
+        body,
+        "",
+      ].join("\n");
 
-    const brainDir = this.data.settings.brainFolder.replace(/\/+$/, "");
-    await this.createVaultBridge().writeBrainFile(`${brainDir}/Synthese.md`, fullMd);
+      const brainDir = this.data.settings.brainFolder.replace(/\/+$/, "");
+      await this.createVaultBridge().writeBrainFile(`${brainDir}/Synthese.md`, fullMd);
 
-    this.data.lastSynthesis = { generatedAt: nowMs, markdown: body };
-    await this.saveBrainData();
-    this.refreshOpenGraphViews();
+      this.data.lastSynthesis = { generatedAt: nowMs, markdown: body };
+      await this.saveBrainData();
+      this.refreshOpenGraphViews();
 
-    if (showNotice) new Notice("Brain2: Wochen-Synthese aktualisiert (_brain/Synthese.md).");
-    return body;
+      if (showNotice) new Notice(`brain²: Wochen-Synthese aktualisiert (${brainDir}/Synthese.md).`);
+      return body;
+    } finally {
+      this.synthesisRunning = false;
+    }
   }
 
   async testProviderConnection(): Promise<void> {

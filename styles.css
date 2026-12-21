@@ -49,6 +49,15 @@
   gap: 6px;
 }
 
+.brain2-toolbar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--background-modifier-border);
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
 .brain2-pill-status {
   font-size: 12px;
   color: var(--text-muted);
@@ -637,21 +646,43 @@
 .brain2-synth-body {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-normal);
 }
 
-.brain2-synth-h {
-  margin: 8px 0 2px 0;
+.brain2-synth-body h1,
+.brain2-synth-body h2,
+.brain2-synth-body h3,
+.brain2-synth-body h4 {
+  margin: 10px 0 3px 0;
   font-size: 13px;
   font-weight: 600;
   color: #b77cff;
 }
 
-.brain2-synth-bullet,
-.brain2-synth-p {
-  font-size: 12.5px;
-  line-height: 1.5;
+.brain2-synth-body > :first-child {
+  margin-top: 2px;
+}
+
+.brain2-synth-body ul,
+.brain2-synth-body ol {
+  margin: 2px 0 6px 0;
+  padding-left: 18px;
+}
+
+.brain2-synth-body li {
+  margin-bottom: 4px;
+}
+
+.brain2-synth-body p {
+  margin: 2px 0 6px 0;
+}
+
+.brain2-synth-body strong {
   color: var(--text-normal);
+  font-weight: 600;
 }
 
 .brain2-recent-row {

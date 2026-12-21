@@ -11,9 +11,9 @@ export class Brain2SettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl("h2", { text: "Brain2" });
+    containerEl.createEl("h2", { text: "brain²" });
     containerEl.createEl("p", {
-      text: "Deine Notizen bleiben unangetastet. Brain2 liest still mit und pflegt ausschließlich den _brain-Ordner.",
+      text: "Deine Notizen bleiben unangetastet. brain² liest still mit und pflegt ausschließlich den _brain-Ordner.",
     });
 
     new Setting(containerEl)
