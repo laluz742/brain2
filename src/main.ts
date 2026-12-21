@@ -151,8 +151,12 @@ export default class Brain2Plugin extends Plugin {
 
   async loadBrainData(): Promise<void> {
     const raw = (await this.loadData()) as Partial<BrainPersistedData> | null;
+    const settings = { ...DEFAULT_SETTINGS, ...(raw?.settings ?? {}) };
+    if (settings.geminiModel === "gemini-2.5-flash") {
+      settings.geminiModel = "gemini-3.5-flash-lite";
+    }
     this.data = {
-      settings: { ...DEFAULT_SETTINGS, ...(raw?.settings ?? {}) },
+      settings,
       notes: raw?.notes ?? {},
       clusters: raw?.clusters ?? [],
       edges: raw?.edges ?? [],

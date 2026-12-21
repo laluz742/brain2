@@ -55,7 +55,7 @@ export class Brain2SettingTab extends PluginSettingTab {
           text
             .setValue(this.plugin.data.settings.geminiModel)
             .onChange(async (value) => {
-              this.plugin.data.settings.geminiModel = value.trim() || "gemini-2.5-flash";
+              this.plugin.data.settings.geminiModel = value.trim() || "gemini-3.5-flash-lite";
               await this.plugin.saveBrainData();
             })
         );

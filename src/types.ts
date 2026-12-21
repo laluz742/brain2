@@ -93,7 +93,7 @@ export interface BrainPersistedData {
 export const DEFAULT_SETTINGS: BrainSettings = {
   provider: "gemini",
   geminiApiKey: "",
-  geminiModel: "gemini-2.5-flash",
+  geminiModel: "gemini-3.5-flash-lite",
   geminiEmbeddingModel: "gemini-embedding-001",
   openaiApiKey: "",
   openaiModel: "gpt-4o-mini",
