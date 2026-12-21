@@ -229,6 +229,7 @@ export interface PolyRenderParams {
   strokeWidth?: number;
   wireframeAccent?: boolean;
   softOrganic?: boolean;
+  glowBoost?: number;
 }
 
 const WARM_SHADOW_RGB: RGB = [42, 24, 34];
@@ -254,8 +255,9 @@ export function drawPolyhedron3D(p: PolyRenderParams): void {
     baseRgb,
     fillAlpha,
     strokeColor,
-    strokeWidth = 0.85,
+    strokeWidth = 0.55,
     softOrganic = false,
+    glowBoost = 0,
   } = p;
 
   const cosL = Math.cos(localSpinY);
@@ -313,14 +315,24 @@ export function drawPolyhedron3D(p: PolyRenderParams): void {
   visibleFaces.sort((a, b) => b.avgZ - a.avgZ);
 
   const shadowBase = softOrganic ? WARM_SHADOW_RGB : SHADOW_RGB;
-  const edgeCol = strokeColor ?? rgbaCss(mixRgb(baseRgb, HIGHLIGHT_RGB, 0.45), 0.72);
+  const edgeCol = strokeColor ?? rgbaCss(mixRgb(baseRgb, HIGHLIGHT_RGB, 0.28), 0.55);
 
   for (const vf of visibleFaces) {
     // Matte architectural facet shading (or warm smooth shading for organic personal spheres)
-    const litRgb =
+    const shadedRgb =
       vf.light >= 0.5
-        ? mixRgb(baseRgb, HIGHLIGHT_RGB, (vf.light - 0.5) * (softOrganic ? 0.52 : 0.65))
-        : mixRgb(shadowBase, baseRgb, (softOrganic ? 0.44 : 0.34) + vf.light * (softOrganic ? 1.12 : 1.32));
+        ? mixRgb(baseRgb, HIGHLIGHT_RGB, (vf.light - 0.5) * (softOrganic ? 0.36 : 0.48))
+        : mixRgb(shadowBase, baseRgb, (softOrganic ? 0.48 : 0.38) + vf.light * (softOrganic ? 1.04 : 1.24));
+
+    // Self-colored luminous lift on highlight (preserves hue saturation instead of washing to white)
+    const litRgb: RGB =
+      glowBoost > 0
+        ? [
+            Math.min(255, shadedRgb[0] + baseRgb[0] * glowBoost * 0.42 + 12 * glowBoost),
+            Math.min(255, shadedRgb[1] + baseRgb[1] * glowBoost * 0.42 + 12 * glowBoost),
+            Math.min(255, shadedRgb[2] + baseRgb[2] * glowBoost * 0.42 + 12 * glowBoost),
+          ]
+        : shadedRgb;
 
     ctx.beginPath();
     const first = screenVerts[vf.indices[0]];
@@ -334,8 +346,8 @@ export function drawPolyhedron3D(p: PolyRenderParams): void {
     ctx.fillStyle = rgbaCss(litRgb, fillAlpha);
     ctx.fill();
 
-    ctx.strokeStyle = softOrganic ? rgbaCss(litRgb, Math.min(1, fillAlpha * 0.9)) : edgeCol;
-    ctx.lineWidth = softOrganic ? 0.55 : strokeWidth;
+    ctx.strokeStyle = softOrganic ? rgbaCss(litRgb, Math.min(1, fillAlpha * 0.85)) : edgeCol;
+    ctx.lineWidth = softOrganic ? 0.4 : strokeWidth;
     ctx.lineJoin = "round";
     ctx.stroke();
   }

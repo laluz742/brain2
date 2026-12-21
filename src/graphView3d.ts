@@ -1880,23 +1880,26 @@ export class Brain2GraphView extends ItemView {
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
 
+      const highlightColor =
+        activeFocusId === e.fromId ? a.node.clusterColor : b.node.clusterColor;
+
       if (e.type === "cluster") {
-        ctx.strokeStyle = isHighlighted ? textColor : mutedColor;
-        ctx.globalAlpha = isHighlighted ? 0.55 : 0.22 * avgFade;
-        ctx.lineWidth = Math.min(1.6, 0.75 + e.weight * 0.1);
+        ctx.strokeStyle = isHighlighted ? highlightColor : mutedColor;
+        ctx.globalAlpha = isHighlighted ? 0.62 : 0.16 * avgFade;
+        ctx.lineWidth = isHighlighted ? 0.9 : Math.min(0.95, 0.45 + e.weight * 0.05);
       } else if (e.type === "manual") {
-        ctx.strokeStyle = isHighlighted ? a.node.clusterColor : textColor;
-        ctx.globalAlpha = isHighlighted ? 0.85 : 0.36 * avgFade;
-        ctx.lineWidth = isHighlighted ? 1.5 : 1.0;
+        ctx.strokeStyle = isHighlighted ? highlightColor : mutedColor;
+        ctx.globalAlpha = isHighlighted ? 0.78 : 0.26 * avgFade;
+        ctx.lineWidth = isHighlighted ? 0.95 : 0.55;
       } else if (e.type === "task") {
         ctx.strokeStyle = b.node.clusterColor;
-        ctx.globalAlpha = isHighlighted ? 0.8 : 0.34 * avgFade;
-        ctx.lineWidth = 1.0;
+        ctx.globalAlpha = isHighlighted ? 0.75 : 0.26 * avgFade;
+        ctx.lineWidth = isHighlighted ? 0.85 : 0.55;
       } else {
         ctx.setLineDash([2, 4]);
-        ctx.strokeStyle = isHighlighted ? a.node.clusterColor : mutedColor;
-        ctx.globalAlpha = isHighlighted ? 0.62 : 0.2 * avgFade;
-        ctx.lineWidth = isHighlighted ? 1.15 : 0.75;
+        ctx.strokeStyle = isHighlighted ? highlightColor : mutedColor;
+        ctx.globalAlpha = isHighlighted ? 0.56 : 0.14 * avgFade;
+        ctx.lineWidth = isHighlighted ? 0.75 : 0.45;
       }
       ctx.stroke();
 
@@ -1905,10 +1908,10 @@ export class Brain2GraphView extends ItemView {
         ctx.setLineDash([]);
         const mx = (x1 + x2) * 0.5;
         const my = (y1 + y2) * 0.5;
-        ctx.fillStyle = isHighlighted ? a.node.clusterColor : mutedColor;
-        ctx.globalAlpha = isHighlighted ? 0.85 : 0.32 * avgFade;
+        ctx.fillStyle = isHighlighted ? highlightColor : mutedColor;
+        ctx.globalAlpha = isHighlighted ? 0.82 : 0.24 * avgFade;
         ctx.beginPath();
-        ctx.arc(mx, my, isHighlighted ? 2.2 : 1.5, 0, Math.PI * 2);
+        ctx.arc(mx, my, isHighlighted ? 1.6 : 1.0, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -1922,6 +1925,7 @@ export class Brain2GraphView extends ItemView {
       const dFade = depthAlpha(depth);
       const isFocused = node.id === this.selectedId || node.id === this.hoveredId;
       const isMatch = this.matchesSearch(node);
+      const isHighlightedNode = isFocused || Boolean(this.searchQuery && isMatch);
       const baseRgb = hexToRgb(node.clusterColor);
 
       let alpha = isFocused
@@ -1937,19 +1941,30 @@ export class Brain2GraphView extends ItemView {
       ctx.save();
       ctx.globalAlpha = alpha;
 
-      // Subtle luminous ring halo (outer glow only, never muddy)
+      // Luminous self-colored outer glow (intense & refined on highlight, soft otherwise)
       if (
         !node.archived &&
-        (node.kind === "cluster" ||
+        (isHighlightedNode ||
+          node.kind === "cluster" ||
           (this.graphMode === "task" && node.kind === "task") ||
-          isFocused ||
           node.prominence >= 0.78)
       ) {
-        const haloInner = sr * 0.85;
-        const haloOuter = node.kind === "cluster" ? sr * 1.85 : sr * 1.75;
+        const haloInner = sr * (isHighlightedNode ? 0.72 : 0.88);
+        const haloOuter = isHighlightedNode
+          ? sr * (node.kind === "cluster" ? 2.45 : 2.35)
+          : node.kind === "cluster"
+            ? sr * 1.75
+            : sr * 1.65;
         const aura = ctx.createRadialGradient(sx, sy, haloInner, sx, sy, haloOuter);
-        aura.addColorStop(0, rgbaCss(baseRgb, isDarkTheme ? 0.28 : 0.18));
-        aura.addColorStop(1, rgbaCss(baseRgb, 0));
+        if (isHighlightedNode) {
+          const glowCore = mixRgb(baseRgb, [255, 255, 255], 0.16);
+          aura.addColorStop(0, rgbaCss(glowCore, isDarkTheme ? 0.56 : 0.42));
+          aura.addColorStop(0.45, rgbaCss(baseRgb, isDarkTheme ? 0.26 : 0.18));
+          aura.addColorStop(1, rgbaCss(baseRgb, 0));
+        } else {
+          aura.addColorStop(0, rgbaCss(baseRgb, isDarkTheme ? 0.22 : 0.14));
+          aura.addColorStop(1, rgbaCss(baseRgb, 0));
+        }
         ctx.fillStyle = aura;
         ctx.beginPath();
         ctx.arc(sx, sy, haloOuter, 0, Math.PI * 2);
@@ -1970,7 +1985,6 @@ export class Brain2GraphView extends ItemView {
 
       const meshScale = node.kind === "cluster" ? node.radius * 1.12 : node.radius * 1.24;
       const localSpinY = hashSeed(node.id) * Math.PI * 2;
-      const isHighlightedNode = isFocused || (this.searchQuery && isMatch);
 
       drawPolyhedron3D({
         ctx,
@@ -1986,13 +2000,23 @@ export class Brain2GraphView extends ItemView {
         fov,
         distance: this.distance,
         baseRgb,
-        fillAlpha: node.archived ? 0.42 : node.reference ? 0.72 : 0.92,
+        fillAlpha: node.archived ? 0.42 : node.reference ? 0.72 : 0.94,
         strokeColor: isHighlightedNode
-          ? textColor
-          : rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.48), node.archived ? 0.35 : 0.72),
-        strokeWidth: isHighlightedNode ? 1.45 : node.kind === "cluster" ? 0.9 : 0.75,
-        softOrganic: useOrganic && !isHighlightedNode,
+          ? rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.34), 0.88)
+          : rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.3), node.archived ? 0.28 : 0.52),
+        strokeWidth: isHighlightedNode ? 0.75 : node.kind === "cluster" ? 0.55 : 0.48,
+        softOrganic: useOrganic,
+        glowBoost: isHighlightedNode ? 0.28 : 0,
       });
+
+      // Delicate self-colored rim halo for highlighted organic spheres (no wireframe mesh)
+      if (useOrganic && isHighlightedNode) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr * 1.14, 0, Math.PI * 2);
+        ctx.strokeStyle = rgbaCss(mixRgb(baseRgb, [255, 255, 255], 0.24), 0.62);
+        ctx.lineWidth = 0.85;
+        ctx.stroke();
+      }
 
       // Crisp open-task badge dot on medallion/note rim
       if (
