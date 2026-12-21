@@ -1,5 +1,5 @@
 import { ItemView, WorkspaceLeaf } from "obsidian";
-import { buildTaskSubgraph, computeNoteProminence } from "./graph";
+import { buildTaskSubgraph, buildTopicSubgraph, computeNoteProminence } from "./graph";
 import type Brain2Plugin from "./main";
 import { computeTaskEffectivePriority, formatPriorityLabel } from "./tasks";
 import { ClusterInfo, IndexedNote, TaskPriority } from "./types";
@@ -26,6 +26,7 @@ interface SimNode {
   prominence: number;
   tier: "urgent" | "active" | "dormant";
   archived?: boolean;
+  reference?: boolean;
   openTaskCount?: number;
   dueDate?: string | null;
   done?: boolean;
@@ -98,9 +99,10 @@ function rotatePoint(p: Vec3, yaw: number, pitch: number): Vec3 {
 
 export class Brain2GraphView extends ItemView {
   private activeTab: "graph" | "tasks" | "today" = "graph";
-  private graphMode: "overview" | "cluster" | "task" | "all" = "overview";
+  private graphMode: "overview" | "cluster" | "task" | "topic" | "all" = "overview";
   private focusedClusterId: string | null = null;
   private focusedTaskRef: { path: string; taskIndex: number } | null = null;
+  private focusedTopic: { query: string; embedding: number[] } | null = null;
   private showTasksInGraph = false;
   // Archiviertes ist standardmäßig sanft verblasst im Hintergrund sichtbar (nie verloren)
   private showArchivedInGraph = true;
@@ -440,7 +442,7 @@ export class Brain2GraphView extends ItemView {
   private updateModeButtons(): void {
     this.backBtnEl?.toggleClass(
       "is-hidden",
-      this.graphMode !== "cluster" && this.graphMode !== "task"
+      this.graphMode !== "cluster" && this.graphMode !== "task" && this.graphMode !== "topic"
     );
     this.modeAllBtnEl?.toggleClass("is-active", this.graphMode === "all");
   }
@@ -455,13 +457,18 @@ export class Brain2GraphView extends ItemView {
     this.pitch = 0.18;
     this.goalTarget = { x: 0, y: 0, z: 0 };
     this.goalDistance =
-      this.graphMode === "task" ? 410 : this.graphMode === "cluster" ? 430 : 680;
+      this.graphMode === "task" || this.graphMode === "topic"
+        ? 410
+        : this.graphMode === "cluster"
+          ? 430
+          : 680;
   }
 
   private enterClusterFocus(clusterId: string): void {
     this.graphMode = "cluster";
     this.focusedClusterId = clusterId;
     this.focusedTaskRef = null;
+    this.focusedTopic = null;
     this.selectedId = null;
     this.updateModeButtons();
     this.rebuildSimulation();
@@ -474,6 +481,7 @@ export class Brain2GraphView extends ItemView {
     this.graphMode = "task";
     this.focusedTaskRef = { path: notePath, taskIndex };
     this.focusedClusterId = null;
+    this.focusedTopic = null;
     this.selectedId = `task:${notePath}#${taskIndex}`;
     this.updateModeButtons();
     this.rebuildSimulation();
@@ -481,10 +489,28 @@ export class Brain2GraphView extends ItemView {
     this.flyTo({ x: 0, y: 0, z: 0 }, 410);
   }
 
+  private async enterTopicSubgraph(rawQuery: string): Promise<void> {
+    const query = rawQuery.trim();
+    if (!query) return;
+    this.switchTab("graph");
+    if (this.statusLabelEl) this.statusLabelEl.setText(`Erkunde „${query.slice(0, 24)}“…`);
+    const embedding = await this.plugin.embedQuery(query);
+    this.graphMode = "topic";
+    this.focusedTopic = { query, embedding };
+    this.focusedClusterId = null;
+    this.focusedTaskRef = null;
+    this.selectedId = null;
+    this.updateModeButtons();
+    this.rebuildSimulation();
+    this.renderFocusPanel();
+    this.flyTo({ x: 0, y: 0, z: 0 }, 420);
+  }
+
   private exitFocusMode(): void {
     this.graphMode = "overview";
     this.focusedClusterId = null;
     this.focusedTaskRef = null;
+    this.focusedTopic = null;
     this.selectedId = null;
     this.updateModeButtons();
     this.rebuildSimulation();
@@ -761,6 +787,111 @@ export class Brain2GraphView extends ItemView {
       }
     }
 
+    // MODE A2: TOPIC / PROJECT-START SUBGRAPH ("Was weiß ich schon zu …?")
+    if (this.graphMode === "topic" && this.focusedTopic) {
+      const archivedSet = new Set(this.plugin.data.archivedPaths ?? []);
+      const refSet = new Set(this.plugin.data.referencePaths ?? []);
+      const res = buildTopicSubgraph(
+        this.focusedTopic.query,
+        this.focusedTopic.embedding,
+        notesByPath,
+        archivedSet,
+        refSet
+      );
+
+      const centerId = "topic:center";
+      this.simNodes.push({
+        id: centerId,
+        kind: "cluster",
+        path: "",
+        title: this.focusedTopic.query,
+        subtitle: `${res.innerRing.length + res.outerRing.length} passende Bausteine`,
+        summary: "Themen-Einstieg: eigene Notizen innen, Referenz & Archiv im äußeren Ring.",
+        clusterId: "topic",
+        clusterColor: "#e052b8",
+        prominence: 1,
+        tier: "urgent",
+        pos: { x: 0, y: 0, z: 30 },
+        vel: { x: 0, y: 0, z: 0 },
+        radius: 14,
+      });
+
+      const placeRing = (
+        items: Array<{ path: string; reason: string; score: number }>,
+        ringRadius: number,
+        zBias: number,
+        isOuter: boolean
+      ) => {
+        const count = Math.max(1, items.length);
+        items.forEach((item, idx) => {
+          const n = notesByPath.get(item.path);
+          if (!n) return;
+          const angle = (idx / count) * Math.PI * 2 + (isOuter ? 0.65 : 0.2);
+          const cid = noteToClusterId.get(n.path) ?? "unassigned";
+          const role = this.plugin.getNoteRole(n.path);
+          const nid = `note:${n.path}`;
+          this.simNodes.push({
+            id: nid,
+            kind: "note",
+            path: n.path,
+            title: n.title,
+            summary: n.summary,
+            clusterId: cid,
+            clusterColor:
+              role === "archived"
+                ? ARCHIVED_COLOR
+                : clusterColorById.get(cid) ?? CLUSTER_PALETTE[0],
+            prominence: isOuter ? 0.55 : 0.9,
+            tier: isOuter ? "dormant" : "active",
+            archived: role === "archived",
+            reference: role === "reference",
+            openTaskCount: n.tasks.filter((t) => !t.done).length,
+            pos: {
+              x: Math.cos(angle) * ringRadius,
+              y: Math.sin(angle) * (ringRadius * 0.74),
+              z: zBias + (idx % 2 === 0 ? 18 : -18),
+            },
+            vel: { x: 0, y: 0, z: 0 },
+            radius: isOuter ? 5.2 : 7.0,
+          });
+          this.simEdges.push({
+            fromId: centerId,
+            toId: nid,
+            type: isOuter ? "auto" : "manual",
+            weight: item.score,
+            reason: item.reason,
+          });
+        });
+      };
+
+      placeRing(res.innerRing, 145, 5, false);
+      placeRing(res.outerRing, 245, -55, true);
+
+      const visSet = new Set(this.simNodes.filter((n) => n.kind === "note").map((n) => n.path));
+      for (const e of edges) {
+        if (visSet.has(e.from) && visSet.has(e.to)) {
+          this.simEdges.push({
+            fromId: `note:${e.from}`,
+            toId: `note:${e.to}`,
+            type: e.type,
+            weight: e.weight,
+            reason: e.reason,
+          });
+        }
+      }
+
+      this.simTicks = 50;
+      if (this.statusLabelEl) {
+        const shortQ =
+          this.focusedTopic.query.length > 26
+            ? `${this.focusedTopic.query.slice(0, 25)}…`
+            : this.focusedTopic.query;
+        this.statusLabelEl.setText(`Thema: ${shortQ} · ${visSet.size} Treffer`);
+      }
+      this.renderInspector();
+      return;
+    }
+
     // MODE B: OVERVIEW (Macro constellation of Cluster spheres)
     if (this.graphMode === "overview") {
       for (const sc of this.simClusters) {
@@ -866,17 +997,20 @@ export class Brain2GraphView extends ItemView {
 
     notesToShow.forEach((note, idx) => {
       const archivedPathsSet = new Set(this.plugin.data.archivedPaths ?? []);
-      const prom = computeNoteProminence(note, nowMs, archivedPathsSet);
+      const refPathsSet = new Set(this.plugin.data.referencePaths ?? []);
+      const prom = computeNoteProminence(note, nowMs, archivedPathsSet, refPathsSet);
       const cid = noteToClusterId.get(note.path) ?? "unassigned";
       const clusterObj = this.simClusters.find((c) => c.id === cid);
       const isNoteArch = this.plugin.isNoteArchived(note.path) || Boolean(clusterObj?.archived);
+      const isNoteRef = !isNoteArch && this.plugin.isNoteReference(note.path);
       if (isNoteArch && !this.showArchivedInGraph && !this.searchQuery) return;
 
-      const openTaskEntries = isNoteArch
-        ? []
-        : note.tasks
-            .map((task, tIdx) => ({ task, tIdx }))
-            .filter((e) => !e.task.done);
+      const openTaskEntries =
+        isNoteArch || isNoteRef
+          ? []
+          : note.tasks
+              .map((task, tIdx) => ({ task, tIdx }))
+              .filter((e) => !e.task.done);
 
       const isBridge = activeCluster !== null && cid !== activeCluster.id;
       const color = isNoteArch
@@ -895,30 +1029,37 @@ export class Brain2GraphView extends ItemView {
       let pos: Vec3;
       if (activeCluster) {
         const angle = (idx / Math.max(1, notesToShow.length)) * Math.PI * 2;
-        const ring = isBridge ? 220 : 115;
+        const ring = isBridge ? 220 : isNoteRef ? 155 : 105;
         pos = {
           x: Math.cos(angle) * ring + (hashSeed(note.path + "x") - 0.5) * 40,
           y: Math.sin(angle) * (ring * 0.72) + (hashSeed(note.path + "y") - 0.5) * 40,
-          z: (hashSeed(note.path + "z") - 0.5) * 110 + (isBridge || isNoteArch ? -90 : 0),
+          z:
+            (hashSeed(note.path + "z") - 0.5) * 100 +
+            (isBridge || isNoteArch ? -95 : isNoteRef ? -45 : 15),
         };
       } else {
         const anchor = clusterAnchorById.get(cid) ?? { x: 0, y: 0, z: 0 };
         pos = {
           x: anchor.x + (hashSeed(note.path + "x") - 0.5) * 110,
           y: anchor.y + (hashSeed(note.path + "y") - 0.5) * 110,
-          z: anchor.z + (hashSeed(note.path + "z") - 0.5) * 110 + (isNoteArch ? -80 : 0),
+          z:
+            anchor.z +
+            (hashSeed(note.path + "z") - 0.5) * 110 +
+            (isNoteArch ? -90 : isNoteRef ? -40 : 12),
         };
       }
 
       const radius = isNoteArch
-        ? 3.6
-        : isBridge
+        ? 3.4
+        : isNoteRef
           ? 4.2
-          : prom.tier === "urgent"
-            ? 7.4
-            : prom.tier === "active"
-              ? 5.8
-              : 4.4;
+          : isBridge
+            ? 4.2
+            : prom.tier === "urgent"
+              ? 7.6
+              : prom.tier === "active"
+                ? 6.0
+                : 4.6;
 
       this.simNodes.push({
         id: `note:${note.path}`,
@@ -930,8 +1071,9 @@ export class Brain2GraphView extends ItemView {
         clusterId: cid,
         clusterColor: color,
         prominence: isNoteArch ? 0.1 : prom.score,
-        tier: isBridge || isNoteArch ? "dormant" : prom.tier,
+        tier: isBridge || isNoteArch || isNoteRef ? "dormant" : prom.tier,
         archived: isNoteArch,
+        reference: isNoteRef,
         openTaskCount: openTaskEntries.length,
         pos,
         vel: { x: 0, y: 0, z: 0 },
@@ -1032,7 +1174,7 @@ export class Brain2GraphView extends ItemView {
     }> = [];
 
     for (const note of Object.values(this.plugin.data.notes)) {
-      if (this.plugin.isNoteArchived(note.path)) continue;
+      if (this.plugin.isNoteArchived(note.path) || this.plugin.isNoteReference(note.path)) continue;
       const clusterName = clusterNameByPath.get(note.path) ?? "Allgemein";
       if (this.plugin.isProjectArchived(clusterName)) continue;
       note.tasks.forEach((t, idx) => {
@@ -1110,11 +1252,12 @@ export class Brain2GraphView extends ItemView {
     const anchorByCluster = new Map(this.simClusters.map((c) => [c.id, c.anchor]));
     const nodeById = new Map(this.simNodes.map((n) => [n.id, n]));
 
-    if (this.graphMode === "task") {
-      // Keep the focused task pinned near the center; gently separate surrounding context notes
+    if (this.graphMode === "task" || this.graphMode === "topic") {
+      // Keep the focused task/topic pinned near the center; gently separate surrounding context notes
       for (let i = 0; i < this.simNodes.length; i++) {
         const a = this.simNodes[i];
-        if (a.kind === "task") {
+        const isCenter = a.kind === "task" || a.id === "topic:center";
+        if (isCenter) {
           a.pos.x *= 0.85;
           a.pos.y *= 0.85;
           a.pos.z = 25;
@@ -1131,7 +1274,7 @@ export class Brain2GraphView extends ItemView {
           a.vel.x += dx * inv * force;
           a.vel.y += dy * inv * force;
           a.vel.z += dz * inv * force;
-          if (b.kind !== "task") {
+          if (b.kind !== "task" && b.id !== "topic:center") {
             b.vel.x -= dx * inv * force;
             b.vel.y -= dy * inv * force;
             b.vel.z -= dz * inv * force;
@@ -1511,7 +1654,7 @@ export class Brain2GraphView extends ItemView {
 
       const showInOverview = this.graphMode === "overview" && node.kind === "cluster";
       const showInClusterFocus = this.graphMode === "cluster" && node.kind === "note";
-      const showInTaskSubgraph = this.graphMode === "task";
+      const showInTaskSubgraph = this.graphMode === "task" || this.graphMode === "topic";
       const showInSearch = Boolean(this.searchQuery && isMatch);
       const showInAllMode = this.graphMode === "all" && node.kind === "note" && !node.archived;
 
@@ -1900,15 +2043,24 @@ export class Brain2GraphView extends ItemView {
     }
 
     if (node.path) {
-      const archived = this.plugin.isNoteArchived(node.path);
-      const archBtn = el.createEl("button", {
-        cls: "brain2-btn",
-        text: archived ? "Aus Archiv reaktivieren" : "Notiz abschließen / archivieren",
-      });
-      archBtn.title =
-        "Blendet alte Aufgaben aus dem Fokus aus; der Inhalt bleibt für Assoziationen & Suche erhalten.";
-      archBtn.addEventListener("click", async () => {
-        await this.plugin.toggleArchiveNote(node.path);
+      const roleWrap = el.createDiv({ cls: "brain2-inspector-section" });
+      roleWrap.createDiv({ cls: "brain2-inspector-label", text: "Handlungsbedarf (Rolle)" });
+      const roleGroup = roleWrap.createDiv({ cls: "brain2-role-switcher" });
+      const currentRole = this.plugin.getNoteRole(node.path);
+      (
+        [
+          ["active", "Aktiv"],
+          ["reference", "Referenz"],
+          ["archived", "Archiv"],
+        ] as const
+      ).forEach(([roleKey, label]) => {
+        const b = roleGroup.createEl("button", {
+          cls: `brain2-btn ${currentRole === roleKey ? "is-active" : ""}`,
+          text: label,
+        });
+        b.addEventListener("click", async () => {
+          await this.plugin.setNoteRole(node.path, roleKey);
+        });
       });
     }
 
@@ -2191,6 +2343,37 @@ export class Brain2GraphView extends ItemView {
     openHeuteBtn.addEventListener("click", async () => {
       const brainDir = this.plugin.data.settings.brainFolder.replace(/\/+$/, "");
       await this.app.workspace.openLinkText(`${brainDir}/Heute.md`, "", false);
+    });
+
+    // 0. Topic / Project-Start Explorer ("Was weiß ich schon zu …?")
+    const topicSec = wrap.createDiv({ cls: "brain2-today-card" });
+    topicSec.createEl("h3", {
+      cls: "brain2-today-section-title",
+      text: "Neues Thema / Projektstart erkunden",
+    });
+    topicSec.createDiv({
+      cls: "brain2-today-sub",
+      text: "Gib 1 Satz ein – Brain2 baut sofort einen Teil-Graph aus allem, was du früher (inkl. Referenz & Archiv) schon dazu gedacht oder gesammelt hast.",
+    });
+    const topicRow = topicSec.createDiv({ cls: "brain2-topic-row" });
+    const topicInput = topicRow.createEl("input", {
+      cls: "brain2-assoc-input brain2-topic-input",
+      type: "text",
+      placeholder: "z. B. Neues ZWP Verteiler-Konzept für Revit 2027…",
+    });
+    const topicBtn = topicRow.createEl("button", {
+      cls: "brain2-btn brain2-btn-primary",
+      text: "Teil-Graph zeigen",
+    });
+    const launchTopic = async () => {
+      if (!topicInput.value.trim()) return;
+      topicBtn.disabled = true;
+      await this.enterTopicSubgraph(topicInput.value);
+      topicBtn.disabled = false;
+    };
+    topicBtn.addEventListener("click", () => void launchTopic());
+    topicInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") void launchTopic();
     });
 
     // 1. Top Tasks Section

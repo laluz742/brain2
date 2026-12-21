@@ -569,4 +569,22 @@
   gap: 3px;
 }
 
+.brain2-role-switcher {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.brain2-topic-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.brain2-topic-input {
+  flex: 1;
+  min-width: 0;
+}
+
+
 

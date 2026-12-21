@@ -87,6 +87,7 @@ describe("Brain2 Core Engine", () => {
       savedAssociations: [],
       archivedPaths: [],
       archivedProjects: [],
+      referencePaths: [],
       queue: [],
       lastClusteredAt: 0,
     };
@@ -369,5 +370,53 @@ describe("Brain2 Core Engine", () => {
     const heute = buildHeuteMarkdown([], new Map([[nA.path, nA]]), "_brain", now);
     expect(heute).toContain("# Heute");
     expect(heute).toContain("Verteiler prüfen");
+  });
+
+  it("prioritizes own thoughts over Clippings/reference notes and builds Topic Subgraphs", async () => {
+    const { detectReferenceNote } = await import("../src/engine");
+    const { buildTopicSubgraph } = await import("../src/graph");
+    const now = Date.parse("2026-12-21T09:00:00Z");
+
+    expect(detectReferenceNote("---\nsource: https://example.com\n---\nWeb article", "Note.md")).toBe(true);
+    expect(detectReferenceNote("Playbook", "Clippings/Revit Article.md")).toBe(true);
+    expect(detectReferenceNote("Mein eigener Gedanke", "ZWP/Idee.md")).toBe(false);
+
+    const ownNote: IndexedNote = {
+      path: "ZWP/Verteiler Idee.md",
+      kind: "note",
+      mtime: now,
+      contentHash: "1",
+      title: "Verteiler Idee",
+      summary: "Eigenes Konzept für Revit Verteiler",
+      transcriptOrOcr: null,
+      entities: ["Revit", "Verteiler"],
+      tags: ["revit"],
+      tasks: [],
+      explicitLinks: [],
+      reference: false,
+      embedding: [0.9, 0.1],
+      processedAt: now,
+    };
+
+    const clippingNote: IndexedNote = {
+      ...ownNote,
+      path: "Clippings/Revit Blog.md",
+      title: "Revit Blog",
+      reference: true,
+    };
+
+    expect(computeNoteProminence(ownNote, now).score).toBeGreaterThan(
+      computeNoteProminence(clippingNote, now).score
+    );
+
+    const topic = buildTopicSubgraph(
+      "Neues Revit Verteiler Konzept",
+      [0.95, 0.05],
+      new Map([
+        [ownNote.path, ownNote],
+        [clippingNote.path, clippingNote],
+      ])
+    );
+    expect(topic.innerRing[0].path).toBe("ZWP/Verteiler Idee.md");
   });
 });

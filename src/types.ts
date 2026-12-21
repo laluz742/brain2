@@ -41,6 +41,7 @@ export interface IndexedNote {
   explicitLinks: string[]; // resolved note paths from [[...]]
   pinnedCluster?: string; // optional manual cluster override from frontmatter
   archived?: boolean; // auto-detected from frontmatter status or folder (Archiv/)
+  reference?: boolean; // auto-detected from Clippings/, Resources/, Playbooks/, or frontmatter
   embedding: number[];
   processedAt: number;
 }
@@ -111,6 +112,7 @@ export interface BrainPersistedData {
   savedAssociations: SavedAssociation[];
   archivedPaths: string[];
   archivedProjects: string[];
+  referencePaths: string[];
   lastSynthesis?: WeeklySynthesis | null;
   queue: PendingJob[];
   lastClusteredAt: number;

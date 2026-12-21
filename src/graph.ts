@@ -271,13 +271,20 @@ export function detectCommunities(
 export function computeNoteProminence(
   note: IndexedNote,
   nowMs: number,
-  archivedPaths?: Set<string>
+  archivedPaths?: Set<string>,
+  referencePaths?: Set<string>
 ): ProminenceInfo {
   if (note.archived || archivedPaths?.has(note.path)) {
     return { score: 0.12, tier: "dormant", nearestDueDays: null };
   }
+  const isRef = Boolean(note.reference || referencePaths?.has(note.path));
   const ageDays = Math.max(0, (nowMs - note.mtime) / DAY_MS);
   const recency = Math.max(0.12, Math.exp(-ageDays / 14));
+
+  if (isRef) {
+    // Reference material (Clippings, Playbooks) stays calm behind own thoughts
+    return { score: Math.min(0.36, recency * 0.42), tier: "dormant", nearestDueDays: null };
+  }
 
   let nearestDueDays: number | null = null;
   let maxTaskUrgency = 0;
@@ -531,4 +538,85 @@ export function buildTaskSubgraph(
 
   return { sourcePath, innerRing, outerRing };
 }
+
+export interface TopicSubgraphResult {
+  query: string;
+  innerRing: Array<{ path: string; reason: string; score: number }>;
+  outerRing: Array<{ path: string; reason: string; score: number }>;
+}
+
+/**
+ * Surfaces all relevant existing knowledge (own notes, reference clippings, AND archived milestones)
+ * for a new topic or project start ("Intermediate Packets").
+ * Own thoughts are preferred for the inner ring; reference/archived building blocks fill the outer ring.
+ */
+export function buildTopicSubgraph(
+  query: string,
+  queryEmbedding: number[],
+  notesByPath: Map<string, IndexedNote>,
+  archivedPaths: Set<string> = new Set(),
+  referencePaths: Set<string> = new Set()
+): TopicSubgraphResult {
+  const keywords = query
+    .toLowerCase()
+    .replace(/[^a-zäöüß0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+
+  const scored: Array<{
+    path: string;
+    score: number;
+    reason: string;
+    isOwnActive: boolean;
+  }> = [];
+
+  for (const note of notesByPath.values()) {
+    const sim =
+      queryEmbedding.length > 0 && queryEmbedding.length === note.embedding.length
+        ? Math.max(0, cosineSimilarity(queryEmbedding, note.embedding))
+        : 0;
+
+    const hay = `${note.title} ${note.summary} ${note.entities.join(" ")} ${(note.tags ?? []).join(" ")}`.toLowerCase();
+    let kwHits = 0;
+    for (const kw of keywords) {
+      if (hay.includes(kw)) kwHits++;
+    }
+    const kwScore = keywords.length > 0 ? Math.min(0.5, (kwHits / keywords.length) * 0.5) : 0;
+
+    const isArch = Boolean(note.archived || archivedPaths.has(note.path));
+    const isRef = Boolean(note.reference || referencePaths.has(note.path));
+    const isOwnActive = !isArch && !isRef;
+
+    // Slight boost for own active thoughts so they sit cleanly in the inner ring
+    const totalScore = sim * 0.8 + kwScore + (isOwnActive ? 0.08 : 0);
+    if (totalScore < 0.28 && kwHits === 0) continue;
+
+    const roleTag = isArch ? "Archiv" : isRef ? "Referenz" : "Eigene Notiz";
+    const reason =
+      kwHits > 0
+        ? `${roleTag} · Treffer (${Math.round(Math.min(1, totalScore) * 100)} %)`
+        : `${roleTag} · Ähnlichkeit ${Math.round(sim * 100)} %`;
+
+    scored.push({ path: note.path, score: totalScore, reason, isOwnActive });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, 14);
+
+  const innerRing: Array<{ path: string; reason: string; score: number }> = [];
+  const outerRing: Array<{ path: string; reason: string; score: number }> = [];
+
+  for (const item of top) {
+    if (item.isOwnActive && innerRing.length < 7) {
+      innerRing.push({ path: item.path, reason: item.reason, score: item.score });
+    } else if (innerRing.length < 5) {
+      innerRing.push({ path: item.path, reason: item.reason, score: item.score });
+    } else {
+      outerRing.push({ path: item.path, reason: item.reason, score: item.score });
+    }
+  }
+
+  return { query, innerRing, outerRing };
+}
+
 

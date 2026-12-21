@@ -100,6 +100,24 @@ export function detectArchivedNote(markdown: string | undefined, path: string): 
   return false;
 }
 
+export function detectReferenceNote(markdown: string | undefined, path: string): boolean {
+  const lowerPath = path.toLowerCase();
+  if (/(?:^|\/)(?:clippings|resources|referenz|reference|playbooks|literatur|quellen|reading)\//i.test(lowerPath)) {
+    return true;
+  }
+  if (!markdown) return false;
+  const fm = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fm) return false;
+  if (/^(?:brain_role|type|status)\s*:\s*["']?(?:reference|referenz|clipping|resource)["']?\b/im.test(fm[1])) {
+    return true;
+  }
+  // Obsidian Web Clipper typically adds `source: http...` or `author:` + `published:`
+  if (/^source\s*:\s*["']?https?:\/\//im.test(fm[1])) {
+    return true;
+  }
+  return false;
+}
+
 export function extractNoteTags(markdown: string): string[] {
   const tags = new Set<string>();
   const ignored = new Set(["task", "todo", "aufgabe", "high", "hoch", "medium", "mittel", "low", "niedrig", "p1", "p2", "p3"]);
@@ -429,6 +447,7 @@ export class BrainEngine {
       explicitLinks,
       pinnedCluster,
       archived: detectArchivedNote(markdownText, file.path),
+      reference: detectReferenceNote(markdownText, file.path),
       embedding,
       processedAt: nowMs,
     };

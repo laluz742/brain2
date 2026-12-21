@@ -173,6 +173,8 @@ export default class Brain2Plugin extends Plugin {
       savedAssociations: raw?.savedAssociations ?? [],
       archivedPaths: raw?.archivedPaths ?? [],
       archivedProjects: raw?.archivedProjects ?? [],
+      referencePaths: raw?.referencePaths ?? [],
+      lastSynthesis: raw?.lastSynthesis ?? null,
       queue: raw?.queue ?? [],
       lastClusteredAt: raw?.lastClusteredAt ?? 0,
     };
@@ -472,6 +474,61 @@ export default class Brain2Plugin extends Plugin {
     }
     await this.saveBrainData();
     this.refreshOpenGraphViews();
+  }
+
+  isNoteReference(notePath: string): boolean {
+    if ((this.data.archivedPaths ?? []).includes(notePath)) return false;
+    if ((this.data.referencePaths ?? []).includes(notePath)) return true;
+    return Boolean(this.data.notes[notePath]?.reference);
+  }
+
+  getNoteRole(notePath: string): "active" | "reference" | "archived" {
+    if (this.isNoteArchived(notePath)) return "archived";
+    if (this.isNoteReference(notePath)) return "reference";
+    return "active";
+  }
+
+  async setNoteRole(notePath: string, role: "active" | "reference" | "archived"): Promise<void> {
+    if (!this.data.archivedPaths) this.data.archivedPaths = [];
+    if (!this.data.referencePaths) this.data.referencePaths = [];
+
+    this.data.archivedPaths = this.data.archivedPaths.filter((p) => p !== notePath);
+    this.data.referencePaths = this.data.referencePaths.filter((p) => p !== notePath);
+
+    const note = this.data.notes[notePath];
+    if (role === "archived") {
+      this.data.archivedPaths.push(notePath);
+      if (note) {
+        note.archived = true;
+        note.reference = false;
+      }
+      new Notice("Als Archiv markiert — bleibt für Assoziationen erhalten.");
+    } else if (role === "reference") {
+      this.data.referencePaths.push(notePath);
+      if (note) {
+        note.reference = true;
+        note.archived = false;
+      }
+      new Notice("Als Referenz markiert — bleibt ruhig im Hintergrund.");
+    } else {
+      if (note) {
+        note.archived = false;
+        note.reference = false;
+      }
+      new Notice("Als Aktiv markiert — wieder im Vordergrund.");
+    }
+
+    await this.saveBrainData();
+    this.refreshOpenGraphViews();
+  }
+
+  async embedQuery(text: string): Promise<number[]> {
+    const provider = createProvider(this.data.settings, obsidianHttpClient);
+    try {
+      return await provider.embed(text);
+    } catch {
+      return [];
+    }
   }
 
   async runWeeklySynthesis(showNotice: boolean = true): Promise<string> {
