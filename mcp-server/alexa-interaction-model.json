@@ -1,7 +1,7 @@
 {
   "interactionModel": {
     "languageModel": {
-      "invocationName": "wichtel",
+      "invocationName": "hauswichtel bot",
       "intents": [
         {
           "name": "AMAZON.CancelIntent",
@@ -24,8 +24,11 @@
           "samples": [
             "wer bin ich",
             "wie lautet meine stimm id",
+            "meine stimm id",
             "erkennst du meine stimme",
-            "welche rechte habe ich"
+            "erkennst du mich",
+            "welche rechte habe ich",
+            "wer spricht hier"
           ]
         },
         {
@@ -39,11 +42,28 @@
           "samples": [
             "setze {item} auf den einkaufszettel",
             "setze {item} auf die einkaufsliste",
+            "setze {item} auf die liste",
+            "bitte setze {item} auf den einkaufszettel",
+            "bitte setze {item} auf die einkaufsliste",
             "packe {item} auf den einkaufszettel",
             "packe {item} auf die einkaufsliste",
+            "pack {item} auf den einkaufszettel",
+            "pack {item} auf die einkaufsliste",
+            "schreib {item} auf den einkaufszettel",
+            "schreib {item} auf die einkaufsliste",
+            "schreibe {item} auf den einkaufszettel",
+            "schreibe {item} auf die einkaufsliste",
+            "tu {item} auf den einkaufszettel",
+            "tu {item} auf die einkaufsliste",
             "füge {item} zum einkaufszettel hinzu",
+            "füge {item} zur einkaufsliste hinzu",
             "wir brauchen {item}",
-            "auf den einkaufszettel {item}"
+            "ich brauche {item}",
+            "kauf {item}",
+            "kaufe {item}",
+            "einkaufen {item}",
+            "auf den einkaufszettel {item}",
+            "auf die einkaufsliste {item}"
           ]
         },
         {
@@ -57,8 +77,15 @@
           "samples": [
             "streiche {item} vom einkaufszettel",
             "streiche {item} von der einkaufsliste",
+            "streich {item} vom einkaufszettel",
+            "streich {item} von der einkaufsliste",
             "entferne {item} vom einkaufszettel",
-            "hake {item} auf dem einkaufszettel ab"
+            "entferne {item} von der einkaufsliste",
+            "lösche {item} vom einkaufszettel",
+            "lösche {item} von der einkaufsliste",
+            "hake {item} ab",
+            "hake {item} auf dem einkaufszettel ab",
+            "wir haben {item} gekauft"
           ]
         },
         {
@@ -66,8 +93,34 @@
           "samples": [
             "was steht auf dem einkaufszettel",
             "was steht auf der einkaufsliste",
+            "was ist auf dem einkaufszettel",
+            "was ist auf der einkaufsliste",
             "lies den einkaufszettel vor",
-            "einkaufszettel vorlesen"
+            "lies die einkaufsliste vor",
+            "einkaufszettel vorlesen",
+            "einkaufsliste vorlesen",
+            "was müssen wir einkaufen",
+            "was muss ich einkaufen",
+            "einkaufszettel",
+            "einkaufsliste"
+          ]
+        },
+        {
+          "name": "RecipeToShoppingIntent",
+          "slots": [
+            {
+              "name": "recipe",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "packe die zutaten für {recipe} auf die einkaufsliste",
+            "packe die zutaten für {recipe} auf den einkaufszettel",
+            "setze die zutaten für {recipe} auf die einkaufsliste",
+            "setze die zutaten für {recipe} auf den einkaufszettel",
+            "zutaten für {recipe} auf die einkaufsliste",
+            "zutaten für {recipe} auf den einkaufszettel",
+            "zutaten für {recipe} einkaufen"
           ]
         },
         {
@@ -80,21 +133,46 @@
           ],
           "samples": [
             "notiere {noteText}",
+            "notier dir {noteText}",
+            "notiz {noteText}",
             "neue notiz {noteText}",
+            "schreib auf {noteText}",
+            "schreibe auf {noteText}",
             "schreibe gedanken auf {noteText}",
+            "schreib dir auf {noteText}",
             "merk dir {noteText}",
-            "speichere notiz {noteText}"
+            "merke dir {noteText}",
+            "speichere notiz {noteText}",
+            "speichere {noteText}",
+            "idee {noteText}",
+            "neue idee {noteText}",
+            "gedanke {noteText}",
+            "aufgabe {noteText}",
+            "neue aufgabe {noteText}",
+            "packe {noteText} auf meine watchlist",
+            "setze {noteText} auf die watchlist"
           ]
         },
         {
           "name": "BriefingIntent",
           "samples": [
             "mein briefing",
+            "briefing",
+            "tagesbriefing",
             "wie ist mein briefing",
+            "gib mir mein briefing",
+            "sag mir mein briefing",
             "was habe ich heute zu tun",
+            "was muss ich heute machen",
             "was steht heute an",
+            "was liegt heute an",
+            "meine aufgaben",
+            "welche aufgaben habe ich",
+            "welche aufgaben stehen an",
             "welche aufgaben stehen diese woche an",
-            "was sind meine wichtigsten aufgaben"
+            "was steht diese woche an",
+            "was sind meine wichtigsten aufgaben",
+            "was ist heute wichtig"
           ]
         },
         {
@@ -107,14 +185,35 @@
           ],
           "samples": [
             "was habe ich mir aufgeschrieben zu {query}",
+            "was habe ich aufgeschrieben zu {query}",
+            "was habe ich zu {query}",
+            "was habe ich über {query}",
+            "was steht in meinen notizen zu {query}",
+            "was steht in meinen notizen über {query}",
+            "was steht bei {query}",
             "welche ideen hatte ich zu {query}",
+            "welche ideen habe ich zu {query}",
+            "ideen zu {query}",
             "welche rezepte habe ich zu {query}",
+            "welche rezepte habe ich mit {query}",
+            "rezept für {query}",
+            "rezepte mit {query}",
+            "hast du ein rezept für {query}",
             "welche urlaubsideen habe ich für {query}",
-            "packe die zutaten für {query} auf die einkaufsliste",
-            "packe die zutaten für {query} auf den einkaufszettel",
+            "urlaubsideen für {query}",
+            "urlaub {query}",
             "suche nach {query}",
+            "suche {query}",
             "such mal nach {query}",
-            "erinnere mich an {query}"
+            "such {query}",
+            "finde {query}",
+            "schau mal nach {query}",
+            "erinnere mich an {query}",
+            "was weißt du über {query}",
+            "erzähl mir von {query}",
+            "wie war das mit {query}",
+            "frage zu {query}",
+            "infos zu {query}"
           ]
         }
       ],

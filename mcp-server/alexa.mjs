@@ -712,6 +712,33 @@ export async function handleAlexaRequest(body, deps) {
     return { statusCode: 200, payload: buildAlexaResponse(answer) };
   }
 
+  if (intentName === "RecipeToShoppingIntent") {
+    if (!isRoleAllowed(role, "rezepte", rules) || !isRoleAllowed(role, "einkaufszettel", rules)) {
+      return {
+        statusCode: 200,
+        payload: buildAlexaResponse(
+          "Rezepte auf den Einkaufszettel zu setzen ist für deine Stimme nicht freigegeben."
+        ),
+      };
+    }
+    const recipe = slotVal("recipe");
+    if (!recipe) {
+      return {
+        statusCode: 200,
+        payload: buildAlexaResponse("Für welches Rezept soll ich die Zutaten auf den Einkaufszettel setzen?", {
+          shouldEndSession: false,
+        }),
+      };
+    }
+    const answer = await runSmartAlexaAgent(
+      `Suche das Rezept für "${recipe}" in meinen Notizen, lies die Zutaten und setze alle nötigen Zutaten mit shopping_add auf meinen Einkaufszettel.`,
+      role,
+      rules,
+      deps
+    );
+    return { statusCode: 200, payload: buildAlexaResponse(answer) };
+  }
+
   // Free-speech / smart queries (recipes -> shopping list, vacation ideas, search, weekly tasks)
   const freeQuery = slotVal("query") || slotVal("noteText") || slotVal("item");
   if (intentName === "AskBrainIntent" && freeQuery) {
