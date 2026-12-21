@@ -155,7 +155,7 @@ export class Brain2GraphView extends ItemView {
   private focusedClusterId: string | null = null;
   private focusedTaskRef: { path: string; taskIndex: number } | null = null;
   private focusedTopic: { query: string; embedding: number[] } | null = null;
-  private showTasksInGraph = false;
+  private showTasksInGraph = true;
   // Archiviertes ist standardmäßig sanft verblasst im Hintergrund sichtbar (nie verloren)
   private showArchivedInGraph = true;
   private showFocusPanel = true;
@@ -386,7 +386,7 @@ export class Brain2GraphView extends ItemView {
     });
 
     const tasksToggleBtn = rightGroup.createEl("button", {
-      cls: "brain2-btn",
+      cls: `brain2-btn ${this.showTasksInGraph ? "is-active" : ""}`,
       text: "Aufgaben-Kristalle",
     });
     tasksToggleBtn.addEventListener("click", () => {
@@ -1813,29 +1813,62 @@ export class Brain2GraphView extends ItemView {
       const focused = projById.get(activeFocusId);
       if (focused) {
         ctx.save();
-        const txt =
-          focused.node.title.length > 40
-            ? `${focused.node.title.slice(0, 39)}…`
-            : focused.node.title;
-        const subMeta =
-          focused.node.subtitle ||
-          (focused.node.kind === "task"
-            ? `Aufgabe${focused.node.dueDate ? ` · 📅 ${focused.node.dueDate}` : ""}`
-            : focused.node.reference
-              ? `Referenz${focused.node.shortTagLabel ? ` · ${focused.node.shortTagLabel}` : ""}`
-              : focused.node.archived
-                ? "Archiv"
-                : focused.node.shortTagLabel || "");
+        const padX = 11;
+        const padY = 8;
+        const maxContentW = Math.max(160, Math.min(340, width - 44));
 
+        // Word-wrap full title across lines (never truncate!)
         ctx.font = "600 12px sans-serif";
-        const titleW = ctx.measureText(txt).width;
+        const words = focused.node.title.split(/\s+/).filter(Boolean);
+        const titleLines: string[] = [];
+        let curLine = "";
+        for (const word of words) {
+          const test = curLine ? `${curLine} ${word}` : word;
+          if (ctx.measureText(test).width <= maxContentW || !curLine) {
+            curLine = test;
+          } else {
+            titleLines.push(curLine);
+            curLine = word;
+          }
+        }
+        if (curLine) titleLines.push(curLine);
+        if (titleLines.length === 0) titleLines.push(focused.node.title);
+
+        let subMeta = focused.node.subtitle || "";
+        if (!subMeta) {
+          if (focused.node.kind === "task") {
+            const srcNote = this.plugin.data.notes[focused.node.path];
+            const srcTask =
+              typeof focused.node.taskIndex === "number"
+                ? srcNote?.tasks[focused.node.taskIndex]
+                : undefined;
+            const eff = srcTask ? computeTaskEffectivePriority(srcTask, Date.now()) : null;
+            const parts: string[] = ["Aufgabe"];
+            if (eff) {
+              parts.push(`${formatPriorityLabel(eff.basePriority)} · Prio ${eff.score}`);
+            }
+            if (focused.node.project) parts.push(focused.node.project);
+            if (focused.node.dueDate) parts.push(`📅 ${focused.node.dueDate}`);
+            subMeta = parts.join(" · ");
+          } else if (focused.node.reference) {
+            subMeta = `Referenz${focused.node.shortTagLabel ? ` · ${focused.node.shortTagLabel}` : ""}`;
+          } else if (focused.node.archived) {
+            subMeta = "Archiv";
+          } else {
+            subMeta = focused.node.shortTagLabel || "";
+          }
+        }
+
+        const maxTitleW = titleLines.reduce(
+          (acc, line) => Math.max(acc, ctx.measureText(line).width),
+          0
+        );
         ctx.font = "10.5px sans-serif";
         const subW = subMeta ? ctx.measureText(subMeta).width : 0;
 
-        const padX = 11;
-        const padY = 7;
-        const boxW = Math.max(titleW, subW) + padX * 2;
-        const boxH = subMeta ? 38 : 24;
+        const lineH = 15;
+        const boxW = Math.min(maxContentW, Math.max(maxTitleW, subW)) + padX * 2;
+        const boxH = padY * 2 + titleLines.length * lineH + (subMeta ? 15 : 0);
         const clampedX = Math.max(boxW / 2 + 10, Math.min(width - boxW / 2 - 10, focused.sx));
         const boxX = clampedX - boxW / 2;
         const boxY = Math.max(10, focused.sy - focused.sr - boxH - 12);
@@ -1854,21 +1887,23 @@ export class Brain2GraphView extends ItemView {
         ctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY);
         ctx.closePath();
 
-        ctx.fillStyle = "rgba(10, 12, 22, 0.92)";
+        ctx.fillStyle = "rgba(10, 12, 22, 0.94)";
         ctx.fill();
-        ctx.strokeStyle = rgbaCss(hexToRgb(focused.node.clusterColor), 0.65);
+        ctx.strokeStyle = rgbaCss(hexToRgb(focused.node.clusterColor), 0.72);
         ctx.lineWidth = 1;
         ctx.stroke();
 
         ctx.textAlign = "left";
         ctx.font = "600 12px sans-serif";
         ctx.fillStyle = textColor;
-        ctx.fillText(txt, boxX + padX, boxY + padY + 9);
+        titleLines.forEach((line, idx) => {
+          ctx.fillText(line, boxX + padX, boxY + padY + 11 + idx * lineH);
+        });
 
         if (subMeta) {
           ctx.font = "10.5px sans-serif";
-          ctx.fillStyle = mutedColor;
-          ctx.fillText(subMeta, boxX + padX, boxY + padY + 23);
+          ctx.fillStyle = focused.node.kind === "task" ? "#f472b6" : mutedColor;
+          ctx.fillText(subMeta, boxX + padX, boxY + padY + 11 + titleLines.length * lineH + 2);
         }
 
         placedBoxes.push({ x1: boxX - 4, y1: boxY - 4, x2: boxX + boxW + 4, y2: boxY + boxH + 4 });
