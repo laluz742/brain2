@@ -1,7 +1,7 @@
 {
   "interactionModel": {
     "languageModel": {
-      "invocationName": "hauswichtel bot",
+      "invocationName": "hauswichtel",
       "modelConfiguration": {
         "fallbackIntentSensitivity": {
           "level": "LOW"

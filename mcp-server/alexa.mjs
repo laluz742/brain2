@@ -24,7 +24,7 @@ brain_role: reference
 # Alexa Rechte & Stimmprofile
 
 Hier steuerst du, welche erkannte Alexa-Stimme worauf zugreifen darf.
-Sage einfach: „Alexa, frag Wichtel, wer ich bin“ — die erkannte Stimm-ID erscheint dann unten unter „Zuletzt gesehene Stimm-IDs“ zum einfachen Kopieren.
+Sage einfach: „Alexa, frag Hauswichtel, wer ich bin“ — die erkannte Stimm-ID erscheint dann unten unter „Zuletzt gesehene Stimm-IDs“ zum einfachen Kopieren.
 
 ## Stimmen
 - owner:
