@@ -92,6 +92,9 @@ export function detectArchivedNote(markdown: string | undefined, path: string): 
     return true;
   }
   if (!markdown) return false;
+  if (/(?:^|[·|]\s*)Rolle\s*:\s*(?:archived|archiv|archiviert)\b/im.test(markdown)) {
+    return true;
+  }
   const fm = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!fm) return false;
   if (/^brain_archived\s*:\s*true\b/im.test(fm[1])) return true;
@@ -111,6 +114,9 @@ export function detectReferenceNote(markdown: string | undefined, path: string):
     return true;
   }
   if (!markdown) return false;
+  if (/(?:^|[·|]\s*)Rolle\s*:\s*(?:reference|referenz|clipping|resource)\b/im.test(markdown)) {
+    return true;
+  }
   const fm = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!fm) return false;
   if (/^(?:brain_role|type|status)\s*:\s*["']?(?:reference|referenz|clipping|resource)["']?\b/im.test(fm[1])) {

@@ -494,12 +494,11 @@ function handleCapture(args) {
     fullPath = resolveInsideVault(relPath);
   }
 
-  const fm = ["---", `created: ${datePrefix}`, `source: ${source}`, `brain_role: ${role}`];
-  if (project) fm.push(`projekt: ${project}`);
-  if (tags.length > 0) fm.push(`tags: [${tags.join(", ")}]`);
-  fm.push("---", "");
-
-  const body = [`# ${title}`, "", content, ""];
+  const body = [`# ${title}`];
+  if (tags.length > 0) {
+    body.push(tags.map((t) => `#${t}`).join(" "));
+  }
+  body.push("", content, "");
 
   if (tasks.length > 0) {
     body.push("## Aufgaben", "");
@@ -534,7 +533,12 @@ function handleCapture(args) {
     body.push("");
   }
 
-  fs.writeFileSync(fullPath, fm.concat(body).join("\n"), "utf8");
+  const metaParts = [`Erstellt: ${datePrefix}`, `Quelle: ${source}`];
+  if (project) metaParts.push(`Projekt: ${project}`);
+  if (role !== "active") metaParts.push(`Rolle: ${role}`);
+  body.push("---", `*${metaParts.join(" · ")}*`, "");
+
+  fs.writeFileSync(fullPath, body.join("\n"), "utf8");
   return `Notiz erfolgreich gespeichert unter \`${relPath}\`. Brain2 indiziert und verknüpft sie beim nächsten Sync automatisch.`;
 }
 
