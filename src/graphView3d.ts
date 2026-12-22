@@ -872,9 +872,13 @@ export class Brain2GraphView extends ItemView {
     if (!this.canvasEl || !this.graphStageEl) return;
     const rect = this.graphStageEl.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.canvasEl.width = Math.max(1, Math.floor(rect.width * dpr));
-    this.canvasEl.height = Math.max(1, Math.floor(rect.height * dpr));
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const targetW = Math.max(1, Math.round(rect.width * dpr));
+    const targetH = Math.max(1, Math.round(rect.height * dpr));
+    if (this.canvasEl.width !== targetW || this.canvasEl.height !== targetH) {
+      this.canvasEl.width = targetW;
+      this.canvasEl.height = targetH;
+    }
     if (this.ctx) {
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
@@ -1815,7 +1819,20 @@ export class Brain2GraphView extends ItemView {
     const ctx = this.ctx;
     if (!canvas || !ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    if (this.graphStageEl) {
+      const rect = this.graphStageEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const expectedW = Math.max(1, Math.round(rect.width * dpr));
+        const expectedH = Math.max(1, Math.round(rect.height * dpr));
+        if (Math.abs(canvas.width - expectedW) > 1 || Math.abs(canvas.height - expectedH) > 1) {
+          canvas.width = expectedW;
+          canvas.height = expectedH;
+        }
+      }
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
     const width = canvas.width / dpr;
     const height = canvas.height / dpr;
     const cx = width / 2;
@@ -2235,21 +2252,29 @@ export class Brain2GraphView extends ItemView {
         .filter((c): c is NonNullable<typeof c> => c !== null)
         .sort((a, b) => a.depth - b.depth);
 
+      const uiFont = '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif';
       for (const cc of clusterCenters) {
         ctx.save();
-        ctx.font = "600 12px sans-serif";
+        ctx.font = `600 12.5px ${uiFont}`;
         ctx.textAlign = "center";
         const w = ctx.measureText(cc.cluster.name).width;
-        if (canPlace(cc.x, cc.y, w, 15)) {
+        const tx = Math.round(cc.x);
+        const ty = Math.round(cc.y);
+        if (canPlace(tx, ty, w, 15)) {
           const cFade = depthAlpha(cc.depth);
           ctx.globalAlpha = cc.cluster.archived ? cFade * 0.3 : cFade * 0.95;
+          ctx.lineJoin = "round";
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = "rgba(9, 11, 20, 0.85)";
+          ctx.strokeText(cc.cluster.name, tx, ty);
           ctx.fillStyle = cc.cluster.color;
-          ctx.fillText(cc.cluster.name, cc.x, cc.y);
+          ctx.fillText(cc.cluster.name, tx, ty);
         }
         ctx.restore();
       }
     }
 
+    const uiFont = '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif';
     const frontFirst = [...projectedList].reverse();
     for (const item of frontFirst) {
       const { node, sx, sy, sr, depth } = item;
@@ -2288,49 +2313,56 @@ export class Brain2GraphView extends ItemView {
         this.distance >= 380 &&
         Boolean(node.shortTagLabel);
       const rawLabel = useShortTags ? node.shortTagLabel! : node.title;
-      const maxLen = showLargeTaskDiamond ? 26 : 30;
+      const maxLen = showLargeTaskDiamond ? 28 : 30;
       const label = rawLabel.length > maxLen ? `${rawLabel.slice(0, maxLen - 1)}…` : rawLabel;
 
       ctx.save();
       ctx.font =
         node.kind === "cluster" || (this.graphMode === "task" && node.kind === "task")
-          ? "600 13px sans-serif"
+          ? `600 13px ${uiFont}`
           : showLargeTaskDiamond
-            ? "500 11px sans-serif"
+            ? `500 12px ${uiFont}`
             : useShortTags
-              ? "11px sans-serif"
-              : "12px sans-serif";
+              ? `11.5px ${uiFont}`
+              : `500 12.5px ${uiFont}`;
       ctx.textAlign = "center";
       const w = ctx.measureText(label).width;
-      const ly = sy + sr + (showLargeTaskDiamond ? 13 : 15);
+      const verticalClearance = node.kind === "task" ? sr * 1.46 + 15 : sr + 15;
+      const tx = Math.round(sx);
+      const ty = Math.round(sy + verticalClearance);
 
-      if (canPlace(sx, ly, w, 15)) {
+      if (canPlace(tx, ty, w, 16)) {
         const dFade = depthAlpha(depth);
-        const taskSizeFade = showLargeTaskDiamond ? Math.min(1, (sr - 10) / 6) : 1;
+        const taskSizeFade = showLargeTaskDiamond ? Math.min(1, (sr - 10) / 5) : 1;
         ctx.globalAlpha = node.archived
           ? Math.min(0.28, dFade * 0.32)
           : showLargeTaskDiamond
-            ? dFade * 0.88 * taskSizeFade
+            ? dFade * 0.94 * taskSizeFade
             : node.tier === "dormant"
-              ? dFade * 0.55
+              ? dFade * 0.58
               : useShortTags
-                ? dFade * 0.78
-                : dFade * 0.94;
+                ? dFade * 0.82
+                : dFade * 0.96;
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(9, 11, 20, 0.86)";
+        ctx.strokeText(label, tx, ty);
         ctx.fillStyle =
           node.kind === "cluster"
             ? node.clusterColor
             : showLargeTaskDiamond
-              ? "#f8d7e8"
+              ? "#fce7f3"
               : useShortTags
                 ? mutedColor
                 : textColor;
-        ctx.fillText(label, sx, ly);
+        ctx.fillText(label, tx, ty);
 
         if (node.kind === "cluster" && node.subtitle) {
-          ctx.font = "11px sans-serif";
+          ctx.font = `11.5px ${uiFont}`;
           ctx.fillStyle = mutedColor;
-          ctx.globalAlpha = node.archived ? dFade * 0.25 : dFade * 0.68;
-          ctx.fillText(node.subtitle, sx, ly + 14);
+          ctx.globalAlpha = node.archived ? dFade * 0.25 : dFade * 0.72;
+          ctx.strokeText(node.subtitle, tx, ty + 15);
+          ctx.fillText(node.subtitle, tx, ty + 15);
         }
       }
       ctx.restore();
