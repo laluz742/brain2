@@ -1357,10 +1357,19 @@ describe("brain² Health M1 (synthetic fixtures)", () => {
       });
       const listJson = await listRes.json();
       const enabledNames = listJson.result.tools.map((t: any) => t.name);
-      expect(enabledNames).toContain("brain2_complete_workout");
-      expect(enabledNames.some((n: string) => n.startsWith("brain2_health_"))).toBe(false);
+      for (const expectedTool of [
+        "brain2_health_status",
+        "brain2_health_summary",
+        "brain2_health_recovery",
+        "brain2_health_workouts",
+        "brain2_health_fit_context",
+        "brain2_health_complete_workout",
+        "brain2_health_link_workout",
+      ]) {
+        expect(enabledNames).toContain(expectedTool);
+      }
 
-      const callComplete = await fetch(`http://127.0.0.1:${PORT2}/mcp`, {
+      const callFitCtx = await fetch(`http://127.0.0.1:${PORT2}/mcp`, {
         method: "POST",
         headers: { Authorization: `Bearer ${GEN_TOKEN}`, "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1368,7 +1377,25 @@ describe("brain² Health M1 (synthetic fixtures)", () => {
           id: 2,
           method: "tools/call",
           params: {
-            name: "brain2_complete_workout",
+            name: "brain2_health_fit_context",
+            arguments: { date_from: "2026-12-23", date_to: "2026-12-29" },
+          },
+        }),
+      });
+      const fitCtxJson = await callFitCtx.json();
+      expect(fitCtxJson.result.isError).toBeFalsy();
+      const fitCtxData = JSON.parse(fitCtxJson.result.content[0].text);
+      expect(fitCtxData.status.indexedDays).toBeGreaterThanOrEqual(1);
+
+      const callComplete = await fetch(`http://127.0.0.1:${PORT2}/mcp`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${GEN_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: {
+            name: "brain2_health_complete_workout",
             arguments: { note_path: noteRel, performed: true, reported_rpe: 7 },
           },
         }),

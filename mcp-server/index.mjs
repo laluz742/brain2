@@ -17,7 +17,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { handleAlexaRequest, startNightlyShoppingCleanup } from "./alexa.mjs";
 import { HealthCache } from "./health/cache.mjs";
-import { createHealthHttpRouter } from "./health/ingest.mjs";
+import { createHealthHttpRouter, handleHealthMcpRpc, HEALTH_MCP_TOOLS } from "./health/ingest.mjs";
 import { completeWorkoutSession } from "./health/workouts.mjs";
 
 const HEALTH_PRIVATE_PREFIX = "privat/health";
@@ -1095,26 +1095,6 @@ const TOOLS_WITH_HINTS = TOOLS.map((t) => ({
   },
 }));
 
-const WORKOUT_COMPLETE_TOOL = {
-  name: "brain2_complete_workout",
-  description:
-    "Meldet eine bestehende FIT-Workout-Notiz unter @me/_wkt/ als erledigt (nur Schreib-Bestätigung, kein Zugriff auf Gesundheitsrohwerte). Stößt den sofortigen oder nachgelagerten Watch-Abgleich an.",
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-  inputSchema: {
-    type: "object",
-    properties: {
-      note_path: { type: "string", description: "Relativer Pfad der FIT-Notiz unter @me/_wkt/" },
-      performed: { type: "boolean", description: "Muss ausdrücklich true sein" },
-      reported_type: { type: "string", description: "Optional gemeldete Trainingsart" },
-      reported_duration_min: { type: "number", description: "Optional gemeldete Dauer in Minuten" },
-      reported_rpe: { type: "number", description: "Optional manuelle Session-RPE (1-10)" },
-      reported_notes: { type: "string", description: "Optionales Feedback" },
-      request_id: { type: "string", description: "Optionale Idempotenz-ID" },
-    },
-    required: ["note_path", "performed"],
-  },
-};
-
 let sharedHealthCache = null;
 function getSharedHealthCache() {
   if (!sharedHealthCache) {
@@ -1127,7 +1107,7 @@ function getSharedHealthCache() {
 }
 
 function getGeneralMcpTools() {
-  return CONFIG.healthEnabled ? [...TOOLS_WITH_HINTS, WORKOUT_COMPLETE_TOOL] : TOOLS_WITH_HINTS;
+  return CONFIG.healthEnabled ? [...TOOLS_WITH_HINTS, ...HEALTH_MCP_TOOLS] : TOOLS_WITH_HINTS;
 }
 
 function send(msg) {
@@ -1178,7 +1158,26 @@ async function processMcpRequest(req) {
       else if (name === "brain2_complete_task") text = handleCompleteTask(args);
       else if (name === "brain2_move_note") text = handleMoveNote(args);
       else if (name === "brain2_trash_note") text = handleTrashNote(args);
-      else if (name === "brain2_complete_workout") {
+      else if (typeof name === "string" && name.startsWith("brain2_health_")) {
+        if (!CONFIG.healthEnabled) {
+          throw new Error("Health-Modul ist deaktiviert (BRAIN2_HEALTH_ENABLED=1 erforderlich).");
+        }
+        const rpcRes = await handleHealthMcpRpc(
+          { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } },
+          {
+            vaultPath: CONFIG.vaultPath,
+            cache: getSharedHealthCache(),
+            timeZone: CONFIG.healthTimezone,
+          }
+        );
+        if (rpcRes?.error) {
+          throw new Error(rpcRes.error.message || "Health-Tool fehlgeschlagen.");
+        }
+        if (rpcRes?.result?.isError) {
+          throw new Error(rpcRes.result.content?.[0]?.text || "Health-Tool fehlgeschlagen.");
+        }
+        text = rpcRes?.result?.content?.[0]?.text || "{}";
+      } else if (name === "brain2_complete_workout") {
         if (!CONFIG.healthEnabled) {
           throw new Error("Health-Modul ist deaktiviert (BRAIN2_HEALTH_ENABLED=1 erforderlich).");
         }

@@ -323,7 +323,7 @@ function clampDateRange(dateFrom, dateTo, maxDays = 120) {
   return { dateFrom: dateFrom < minAllowed ? minAllowed : dateFrom, dateTo };
 }
 
-const HEALTH_MCP_TOOLS = [
+export const HEALTH_MCP_TOOLS = [
   {
     name: "brain2_health_status",
     description:
@@ -460,14 +460,19 @@ export async function handleHealthMcpRpc(msg, { vaultPath, cache, timeZone = DEF
       jsonrpc: "2.0",
       id,
       result: {
-        protocolVersion: params?.protocolVersion || "2024-11-05",
+        protocolVersion: params?.protocolVersion || "2025-03-26",
         capabilities: { tools: {} },
         serverInfo: { name: "brain2-health-mcp", version: `0.2.0-schema-${HEALTH_SCHEMA_VERSION}` },
+        instructions:
+          "Isolierter brain² Health-MCP-Server für FIT-Auswertungen (Schlaf, Ruhepuls, HRV, Gewicht, Schritte, Workouts & Zuordnungen). Für den Wochenlauf genügt meist ein einziger Aufruf von brain2_health_fit_context.",
       },
     };
   }
-  if (method === "notifications/initialized" || method === "ping") {
-    return id !== undefined ? { jsonrpc: "2.0", id, result: {} } : null;
+  if (method === "notifications/initialized" || method === "notifications/cancelled") {
+    return null;
+  }
+  if (method === "ping") {
+    return { jsonrpc: "2.0", id, result: {} };
   }
   if (method === "tools/list") {
     return { jsonrpc: "2.0", id, result: { tools: HEALTH_MCP_TOOLS } };
@@ -657,6 +662,7 @@ export function createHealthHttpRouter(config) {
     const raw = JSON.stringify(payload);
     res.writeHead(statusCode, {
       "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": Buffer.byteLength(raw),
       "Cache-Control": "no-store",
     });
     res.end(raw);
@@ -750,20 +756,22 @@ export function createHealthHttpRouter(config) {
     }
 
     if (pathname === "/mcp-health") {
+      if (!isMcpReadAuthorized) {
+        sendJson(res, 403, { error: "forbidden_health_mcp_scope_required" });
+        return true;
+      }
       if (req.method === "GET") {
-        if (!isMcpReadAuthorized) {
-          sendJson(res, 403, { error: "forbidden_health_mcp_scope_required" });
-          return true;
-        }
-        sendJson(res, 200, { ok: true, server: "brain2-health-mcp", transport: "streamable-http" });
+        res.writeHead(405, { Allow: "POST, DELETE" });
+        res.end();
+        return true;
+      }
+      if (req.method === "DELETE") {
+        res.writeHead(204);
+        res.end();
         return true;
       }
       if (req.method !== "POST") {
         sendJson(res, 405, { error: "method_not_allowed" });
-        return true;
-      }
-      if (!isMcpReadAuthorized) {
-        sendJson(res, 403, { error: "forbidden_health_mcp_scope_required" });
         return true;
       }
       try {
@@ -781,7 +789,12 @@ export function createHealthHttpRouter(config) {
               )
             )
           ).filter((r) => r !== null);
-          sendJson(res, 200, responses);
+          if (responses.length === 0) {
+            res.writeHead(202);
+            res.end();
+          } else {
+            sendJson(res, 200, responses);
+          }
         } else {
           const reply = await handleHealthMcpRpc(body, {
             vaultPath: config.vaultPath,
