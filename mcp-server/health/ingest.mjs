@@ -21,7 +21,10 @@ import {
   todayInTimezone,
 } from "./analytics.mjs";
 import { evaluateWorkoutMatches } from "./matcher.mjs";
-import { projectAffectedHealthReports } from "./projections.mjs";
+import {
+  enqueueThrottledHealthProjections,
+  projectAffectedHealthReports,
+} from "./projections.mjs";
 import { DEFAULT_TIMEZONE, HEALTH_SCHEMA_VERSION, normalizeHealthPayload } from "./schema.mjs";
 import { upsertDayContainer } from "./storage.mjs";
 import {
@@ -30,7 +33,7 @@ import {
   reconcileConfirmedWorkoutsForDates,
 } from "./workouts.mjs";
 
-export const MAX_HEALTH_BODY_BYTES = 20 * 1024 * 1024; // 20 MB
+export const MAX_HEALTH_BODY_BYTES = 5 * 1024 * 1024; // 5 MB (safe for 1 GB Raspberry Pi)
 
 /**
  * Constant-time token comparison using SHA-256 digests (no length leak).
@@ -189,6 +192,7 @@ export async function processHealthIngestPayload(payload, ctx) {
   let rejected = normalized.rejected;
   const warnings = [...normalized.warnings];
   const affectedDays = [];
+  const changedDays = [];
   const committedDays = [];
   const failedDays = [];
 
@@ -204,6 +208,9 @@ export async function processHealthIngestPayload(payload, ctx) {
       updated += res.updated;
       if (res.warnings.length > 0) warnings.push(...res.warnings);
       affectedDays.push(localDate);
+      if (res.accepted > 0 || res.updated > 0) {
+        changedDays.push(localDate);
+      }
       committedDays.push({ localDate, relPath: res.relPath, dayDoc: res.dayDoc });
     } catch (err) {
       failedDays.push(localDate);
@@ -252,17 +259,14 @@ export async function processHealthIngestPayload(payload, ctx) {
         warnings.push("workout_reconcile_pending");
       }
       if (deferProjections) {
-        const daysCopy = [...affectedDays];
-        setImmediate(() => {
-          try {
-            projectAffectedHealthReports(vaultPath, cache, daysCopy, {
-              timeZone: timeZone || DEFAULT_TIMEZONE,
-            });
-          } catch {
-            // non-fatal background projection error
-          }
-        });
-        analysisStatus = "projected_async";
+        const daysToProject = changedDays.length > 0 ? changedDays : [];
+        if (daysToProject.length > 0) {
+          enqueueThrottledHealthProjections(vaultPath, cache, daysToProject, {
+            timeZone: timeZone || DEFAULT_TIMEZONE,
+            delayMs: 250,
+          });
+        }
+        analysisStatus = daysToProject.length > 0 ? "projected_async_throttled" : "up_to_date";
       } else {
         try {
           projectAffectedHealthReports(vaultPath, cache, affectedDays, {

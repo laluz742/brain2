@@ -9,6 +9,7 @@
  * `brain_generated: true` frontmatter, and zero edits outside `Privat/Health/`.
  */
 
+import fs from "node:fs";
 import path from "node:path";
 import {
   computeHealthSummary,
@@ -262,9 +263,22 @@ export function buildHealthDashboardMarkdown(cache, vaultPath, opts = {}) {
   return lines.join("\n");
 }
 
+function writeReportIfChanged(vaultPath, relPath, content) {
+  const fullPath = resolveHealthOutputPath(vaultPath, relPath);
+  try {
+    if (fs.existsSync(fullPath) && fs.readFileSync(fullPath, "utf8") === content) {
+      return false;
+    }
+  } catch {
+    // fall through and write
+  }
+  atomicWriteFile(fullPath, content);
+  return true;
+}
+
 /**
  * Incrementally writes ONLY the affected daily reports, affected ISO weekly reports,
- * and `Privat/Health/Dashboard.md` using atomic writes.
+ * and `Privat/Health/Dashboard.md` using atomic writes (skipping unchanged files).
  */
 export function projectAffectedHealthReports(vaultPath, cache, affectedDates = [], opts = {}) {
   const uniqueDates = Array.from(new Set(affectedDates)).sort();
@@ -273,8 +287,9 @@ export function projectAffectedHealthReports(vaultPath, cache, affectedDates = [
   for (const d of uniqueDates) {
     const dailyRel = `${HEALTH_REPORTS_REL_DIR}/${d} Health.md`;
     const dailyMd = buildDailyHealthMarkdown(cache, vaultPath, d, opts);
-    atomicWriteFile(resolveHealthOutputPath(vaultPath, dailyRel), dailyMd);
-    writtenPaths.push(dailyRel);
+    if (writeReportIfChanged(vaultPath, dailyRel, dailyMd)) {
+      writtenPaths.push(dailyRel);
+    }
   }
 
   const weeksToUpdate = new Map();
@@ -285,14 +300,89 @@ export function projectAffectedHealthReports(vaultPath, cache, affectedDates = [
   for (const [isoWeek, anchorDate] of weeksToUpdate.entries()) {
     const weeklyRel = `${HEALTH_REPORTS_REL_DIR}/${isoWeek} Health-Woche.md`;
     const weeklyMd = buildWeeklyHealthMarkdown(cache, vaultPath, anchorDate, opts);
-    atomicWriteFile(resolveHealthOutputPath(vaultPath, weeklyRel), weeklyMd);
-    writtenPaths.push(weeklyRel);
+    if (writeReportIfChanged(vaultPath, weeklyRel, weeklyMd)) {
+      writtenPaths.push(weeklyRel);
+    }
   }
 
   const dashRel = `${HEALTH_ROOT_REL_DIR}/Dashboard.md`;
   const dashMd = buildHealthDashboardMarkdown(cache, vaultPath, opts);
-  atomicWriteFile(resolveHealthOutputPath(vaultPath, dashRel), dashMd);
-  writtenPaths.push(dashRel);
+  if (writeReportIfChanged(vaultPath, dashRel, dashMd)) {
+    writtenPaths.push(dashRel);
+  }
 
   return writtenPaths;
+}
+
+const projectionQueues = new Map();
+
+/**
+ * Throttled background projection queue for HTTP ingests.
+ * Coalesces dates across rapid requests and paces writes (default 250 ms/file)
+ * so Raspberry Pi CPU load and Obsidian Sync stay calm.
+ */
+export function enqueueThrottledHealthProjections(vaultPath, cache, affectedDates = [], opts = {}) {
+  const delayMs = Number.isFinite(opts.delayMs) ? Math.max(0, opts.delayMs) : 250;
+  const key = path.resolve(vaultPath);
+  let state = projectionQueues.get(key);
+  if (!state) {
+    state = { dates: new Set(), running: false, cache, opts };
+    projectionQueues.set(key, state);
+  }
+  state.cache = cache;
+  state.opts = opts;
+  for (const d of affectedDates) {
+    if (d) state.dates.add(d);
+  }
+  if (state.running) return;
+  state.running = true;
+
+  const drain = async () => {
+    try {
+      while (state.dates.size > 0) {
+        const batch = Array.from(state.dates).sort();
+        state.dates.clear();
+        const weeks = new Map();
+
+        for (const d of batch) {
+          try {
+            const dailyRel = `${HEALTH_REPORTS_REL_DIR}/${d} Health.md`;
+            const dailyMd = buildDailyHealthMarkdown(state.cache, vaultPath, d, state.opts);
+            writeReportIfChanged(vaultPath, dailyRel, dailyMd);
+          } catch {
+            // non-fatal
+          }
+          const w = getIsoWeekInfo(d);
+          weeks.set(w.isoWeek, d);
+          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+        }
+
+        for (const [isoWeek, anchorDate] of weeks.entries()) {
+          try {
+            const weeklyRel = `${HEALTH_REPORTS_REL_DIR}/${isoWeek} Health-Woche.md`;
+            const weeklyMd = buildWeeklyHealthMarkdown(state.cache, vaultPath, anchorDate, state.opts);
+            writeReportIfChanged(vaultPath, weeklyRel, weeklyMd);
+          } catch {
+            // non-fatal
+          }
+          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+        }
+
+        try {
+          const dashRel = `${HEALTH_ROOT_REL_DIR}/Dashboard.md`;
+          const dashMd = buildHealthDashboardMarkdown(state.cache, vaultPath, state.opts);
+          writeReportIfChanged(vaultPath, dashRel, dashMd);
+        } catch {
+          // non-fatal
+        }
+      }
+    } finally {
+      state.running = false;
+      if (state.dates.size > 0) {
+        enqueueThrottledHealthProjections(vaultPath, state.cache, [], state.opts);
+      }
+    }
+  };
+
+  setImmediate(drain);
 }
