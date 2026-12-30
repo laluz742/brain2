@@ -308,6 +308,18 @@ export function isBrainGeneratedMarkdown(markdown: string): boolean {
   return /^\s*brain_generated\s*:\s*true\s*$/im.test(fmMatch[1]);
 }
 
+export function isHealthPrivatePath(notePath: string): boolean {
+  const lower = notePath.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+  return lower === "privat/health" || lower.startsWith("privat/health/");
+}
+
+export function stripBrain2HealthBlock(markdown: string): string {
+  return markdown.replace(
+    /<!--\s*brain2-health:start\s*-->[\s\S]*?<!--\s*brain2-health:end\s*-->/gi,
+    ""
+  );
+}
+
 export function classifyFile(
   file: VaultFileInfo,
   brainFolder: string,
@@ -321,6 +333,7 @@ export function classifyFile(
   const lower = file.path.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
   if (
     (cleanBrain && (lower === cleanBrain || lower.startsWith(`${cleanBrain}/`))) ||
+    isHealthPrivatePath(lower) ||
     lower.startsWith(".obsidian/") ||
     lower.startsWith(".trash/") ||
     lower === "_today.md"
@@ -496,14 +509,15 @@ export class BrainEngine {
     let pinnedCluster: string | undefined;
 
     if (kind === "note") {
-      markdownText = await this.vault.readText(file.path);
-      if (isBrainGeneratedMarkdown(markdownText)) {
+      const rawMarkdown = await this.vault.readText(file.path);
+      if (isBrainGeneratedMarkdown(rawMarkdown)) {
         if (this.data.notes[file.path]) {
           delete this.data.notes[file.path];
           return true;
         }
         return false;
       }
+      markdownText = stripBrain2HealthBlock(rawMarkdown);
       contentHash = hashString(markdownText);
       const parsedLinks = extractLinksAndBreadcrumbs(markdownText, allNotePaths);
       explicitLinks = parsedLinks.explicitLinks;

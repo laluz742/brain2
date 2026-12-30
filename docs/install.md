@@ -298,11 +298,89 @@ In der **Alexa-App → Mehr → Routinen → `+`**:
 
 ---
 
-## 5. Kurz-Checkliste bei Problemen
+## 5. `brain²` Health-Modul (SyncFit v1 / Health Auto Export v2 & FIT-Integration)
+
+Das Health-Modul ist **standardmäßig deaktiviert** (Feature-Flag aus). Alle kanonischen Daten liegen als versionierte `.md`-Container mit strikt validiertem JSON-Block unter `Privat/Health/Daten/` (funktionieren mit Standard-Obsidian-Sync ohne „Alle anderen Dateitypen“). SQLite (`node:sqlite`, eingebaut in Node 22) läuft ausschließlich als jederzeit rekonstruierbarer lokaler Cache außerhalb des Vaults (`~/.local/share/brain2/health-cache.sqlite`).
+
+### 5.1 Getrennte Tokens & Feature-Flag auf dem Raspberry Pi
+
+Erzeuge **zwei getrennte** zufällige Tokens (getrennt vom allgemeinen `BRAIN2_API_TOKEN`!):
+
+```bash
+openssl rand -hex 24   # -> BRAIN2_HEALTH_INGEST_TOKEN (nur Schreibrecht für iOS-Export)
+openssl rand -hex 24   # -> BRAIN2_HEALTH_MCP_TOKEN    (nur für FIT-Projekt /mcp-health)
+```
+
+In `/etc/systemd/system/brain2-remote.service` unter `[Service]` ergänzen (**erst nach bestandenen Tests aktivieren**):
+
+```ini
+Environment="BRAIN2_HEALTH_ENABLED=1"
+Environment="BRAIN2_HEALTH_INGEST_TOKEN=DEIN_INGEST_TOKEN"
+Environment="BRAIN2_HEALTH_MCP_TOKEN=DEIN_HEALTH_MCP_TOKEN"
+Environment="BRAIN2_HEALTH_TIMEZONE=Europe/Berlin"
+```
+
+Danach neu laden:
+```bash
+sudo systemctl daemon-reload && sudo systemctl restart brain2-remote
+```
+
+> **Zugriffstrennung (strikt erzwungen):**
+> - **Header-only Auth:** Alle Health-Endpunkte akzeptieren Tokens ausschließlich per `Authorization: Bearer <TOKEN>` (oder `X-Health-Token` für iOS-REST); Tokens in URL-Pfad oder Query werden mit `403` abgelehnt.
+> - **`BRAIN2_HEALTH_INGEST_TOKEN`:** nur `POST`/`PUT /health/v1/ingest` und `GET /health/v1/status` (auf `/mcp-health` gesperrt).
+> - **`BRAIN2_HEALTH_MCP_TOKEN`:** nur `/mcp-health` (7 FIT-Tools) und `GET /health/v1/status` (auf `/health/v1/ingest` gesperrt).
+> - **Allgemeines `BRAIN2_API_TOKEN` (`/mcp`, privater Chat):** auf allen `/health/v1/*`- und `/mcp-health`-Routen gesperrt; `Privat/Health/` ist aus Suche, Lesen, Schreiben, Graph & Embeddings ausgeschlossen; `<!-- brain2-health:start/end -->`-Blöcke in `@me/_wkt/` werden beim Lesen redaktiert und vor Überschreiben geschützt. Bei aktivem Feature-Flag steht im privaten Chat ausschließlich das eng begrenzte Schreib-Tool `brain2_complete_workout` (ohne Rohdatenzugriff) bereit.
+> - **Gemeinsam genutzte Alexa-Geräte (`/alexa`):** erhalten **keinerlei** Health-Zugriff.
+
+### 5.2 iOS-Export einrichten (SyncFit JSON v1 oder Health Auto Export v2)
+
+Beide Formate werden auf demselben Endpunkt automatisch erkannt:
+
+- **Endpunkt:** `https://<TAILSCALE-URL>/health/v1/ingest`
+- **Methode:** `POST` (SyncFit unterstützt auch `PUT`)
+- **Authentifizierung:** `Authorization: Bearer <BRAIN2_HEALTH_INGEST_TOKEN>`
+- **Format:**
+  - **SyncFit (empfohlen, nativ):** Format **JSON (Schema v1)** – `{"schemaVersion": 1, "samples": [...]}`
+  - **Health Auto Export:** REST API, **JSON v2** (getrennte Automationen für Metrics und Workouts)
+- **Nur freigegebene MVP-Kategorien auswählen:** `body_mass` (Gewicht), `body_fat_percentage`, `sleep_analysis`, `resting_heart_rate`, `heart_rate_variability_sdnn` (ggf. RMSSD getrennt), `step_count`, `workout` (**keine** GPS-Routen, kein EKG, keine Medikation, keine hochfrequente `heart_rate`-Reihe).
+
+### 5.3 FIT-Projekt verbinden (`/mcp-health`)
+
+Im FIT-Chat/Projekt den separaten MCP-Endpunkt hinterlegen:
+- **URL:** `https://<TAILSCALE-URL>/mcp-health`
+- **Authentifizierung:** Bearer-Token im `Authorization`-Header (`BRAIN2_HEALTH_MCP_TOKEN`)
+- **Verfügbare Tools:** `brain2_health_status`, `brain2_health_summary`, `brain2_health_recovery`, `brain2_health_workouts`, `brain2_health_fit_context`, `brain2_health_complete_workout`, `brain2_health_link_workout`.
+
+### 5.4 Pflicht-Verifikation vor Produktivfreigabe (Synthetischer Live-Test & H12-Zweitgeräte-Restore)
+
+1. **Synthetischen Test-Import gegen den Live-Endpunkt senden** (noch **ohne** echte SyncFit-Daten):
+   ```bash
+   curl -X POST "https://<TAILSCALE-URL>/health/v1/ingest" \
+     -H "Authorization: Bearer DEIN_INGEST_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"schemaVersion":1,"samples":[{"id":"synth-live-001","metric":"step_count","start":"2026-12-30T00:00:00+01:00","end":"2026-12-30T23:59:59+01:00","value":6500,"unit":"count","source":"Synthetic Watch","aggregation":"day"}]}'
+   ```
+   Erwartete Antwort: HTTP `200`, `"status": "ok"`, `"analysisStatus": "projected"`, keine Rohwerte im Response.
+2. **Obsidian Sync auf zweitem Gerät prüfen (H12):**
+   - Prüfen, dass `Privat/Health/Daten/2026-12-30.md`, `Privat/Health/Auswertungen/2026-12-30 Health.md` und `Privat/Health/Dashboard.md` automatisch auf dem zweiten autorisierten Gerät ankommen.
+3. **Cache-Wiederherstellung ohne Raspberry Pi testen (H12):**
+   - Auf dem zweiten Gerät (oder in einem isolierten Verzeichnis ohne die Pi-SQLite-Datei) den Cache ausschließlich aus den synchronisierten `.md`-Containern neu aufbauen:
+     ```bash
+     node -e 'import("./mcp-server/health/cache.mjs").then(({ HealthCache }) => { const c = new HealthCache("/tmp/h12-restore.sqlite"); console.log(c.rebuildFromVault("/PFAD/ZUM/ZWEITGERAET-VAULT")); console.log(c.getTechnicalStatus("/PFAD/ZUM/ZWEITGERAET-VAULT")); c.close(); })'
+     ```
+   - Erwartung: `errors: []`, `cacheInSync: true`, identische Anzahl Tage/Metriken wie auf dem Pi.
+4. Synthetische Testdatei `Privat/Health/Daten/2026-12-30.md` entfernen, Cache auf dem Pi einmal neu aufbauen und **erst danach** SyncFit mit den ausgewählten realen Kategorien aktivieren.
+
+---
+
+## 6. Kurz-Checkliste bei Problemen
 
 | Symptom | Ursache & schnelle Lösung |
 |---|---|
 | `brain²` zeigt nach BRAT-Update noch alte Version | Obsidian einmal neu laden oder Plugin kurz aus- und einschalten. |
 | Alexa erkennt neuen Skill-Namen nicht | **Save Model** *und* **Build Model** bis zum grünen Haken abwarten; im Tab **Test** kurz *Development → Off → Development* umschalten. |
 | Alexa sagt *„brauche einen OpenAI-Key“* | `Environment="OPENAI_API_KEY=sk-..."` in `/etc/systemd/system/brain2-remote.service` ergänzen, danach `sudo systemctl daemon-reload && sudo systemctl restart brain2-remote`. |
+| `/health/v1/ingest` liefert `404` | Feature-Flag `BRAIN2_HEALTH_ENABLED=1` ist bewusst standardmäßig aus – in `brain2-remote.service` aktivieren und neu starten. |
+| `/health/v1/ingest` oder `/mcp-health` liefert `403` | Prüfen, dass der passende Token (Ingest vs. Health-MCP) per `Authorization: Bearer …`-Header und **nicht** in der URL übergeben wird. |
 | ChatGPT / Alexa erreicht Raspi nicht | Auf dem Raspi prüfen: `sudo systemctl status brain2-remote obsidian-sync`, `tailscale funnel status` und Live-Logs mit `journalctl -u brain2-remote -f`. |
+

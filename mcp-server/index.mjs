@@ -16,6 +16,23 @@ import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { handleAlexaRequest, startNightlyShoppingCleanup } from "./alexa.mjs";
+import { HealthCache } from "./health/cache.mjs";
+import { createHealthHttpRouter } from "./health/ingest.mjs";
+import { completeWorkoutSession } from "./health/workouts.mjs";
+
+const HEALTH_PRIVATE_PREFIX = "privat/health";
+
+function isHealthPrivatePath(relPath) {
+  const lower = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+  return lower === HEALTH_PRIVATE_PREFIX || lower.startsWith(`${HEALTH_PRIVATE_PREFIX}/`);
+}
+
+function stripBrain2HealthBlock(markdown) {
+  return String(markdown || "").replace(
+    /<!--\s*brain2-health:start\s*-->[\s\S]*?<!--\s*brain2-health:end\s*-->/gi,
+    "<!-- brain2-health:redacted -->"
+  );
+}
 
 function parseArgs(argv) {
   let vaultPath = process.env.BRAIN2_VAULT_PATH || "";
@@ -26,6 +43,12 @@ function parseArgs(argv) {
   let port = Number(process.env.BRAIN2_PORT || 8787);
   let apiToken = process.env.BRAIN2_API_TOKEN || "";
   let publicUrl = process.env.BRAIN2_PUBLIC_URL || "";
+  let healthEnabled =
+    process.env.BRAIN2_HEALTH_ENABLED === "1" || process.env.BRAIN2_HEALTH_ENABLED === "true";
+  let healthIngestToken = process.env.BRAIN2_HEALTH_INGEST_TOKEN || "";
+  let healthMcpToken = process.env.BRAIN2_HEALTH_MCP_TOKEN || "";
+  let healthCacheDir = process.env.BRAIN2_HEALTH_CACHE_DIR || "";
+  let healthTimezone = process.env.BRAIN2_HEALTH_TIMEZONE || "Europe/Berlin";
 
   for (let i = 2; i < argv.length; i++) {
     const arg = argv[i];
@@ -45,6 +68,16 @@ function parseArgs(argv) {
       apiToken = argv[++i];
     } else if (arg === "--public-url" && argv[i + 1]) {
       publicUrl = argv[++i];
+    } else if (arg === "--health-enabled") {
+      healthEnabled = true;
+    } else if (arg === "--health-ingest-token" && argv[i + 1]) {
+      healthIngestToken = argv[++i];
+    } else if (arg === "--health-mcp-token" && argv[i + 1]) {
+      healthMcpToken = argv[++i];
+    } else if (arg === "--health-cache-dir" && argv[i + 1]) {
+      healthCacheDir = argv[++i];
+    } else if (arg === "--health-timezone" && argv[i + 1]) {
+      healthTimezone = argv[++i];
     }
   }
   return {
@@ -56,6 +89,11 @@ function parseArgs(argv) {
     port,
     apiToken: apiToken.trim(),
     publicUrl: publicUrl.replace(/\/+$/, ""),
+    healthEnabled,
+    healthIngestToken: healthIngestToken.trim(),
+    healthMcpToken: healthMcpToken.trim(),
+    healthCacheDir: healthCacheDir.trim(),
+    healthTimezone: healthTimezone.trim() || "Europe/Berlin",
   };
 }
 
@@ -163,9 +201,10 @@ function walkMarkdownFiles(dir, baseDir, out = [], brainFolder = null) {
     const full = path.join(dir, entry.name);
     const rel = path.relative(baseDir, full).replace(/\\/g, "/");
     if (entry.isDirectory()) {
-      if (rel === activeBrain) continue;
+      if (rel === activeBrain || isHealthPrivatePath(rel)) continue;
       walkMarkdownFiles(full, baseDir, out, activeBrain);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+      if (isHealthPrivatePath(rel)) continue;
       out.push({ full, rel });
     }
   }
@@ -234,14 +273,20 @@ function handleReadNote(args) {
     throw new Error("`note_path` ist erforderlich.");
   }
   const lower = notePath.toLowerCase();
-  if (lower.startsWith(".obsidian/") || lower === ".obsidian" || lower.startsWith(".trash/") || lower === ".trash") {
-    throw new Error(`Systempfad darf nicht gelesen werden: ${notePath}`);
+  if (
+    lower.startsWith(".obsidian/") ||
+    lower === ".obsidian" ||
+    lower.startsWith(".trash/") ||
+    lower === ".trash" ||
+    isHealthPrivatePath(notePath)
+  ) {
+    throw new Error(`System-/Health-Pfad darf über allgemeine Tools nicht gelesen werden: ${notePath}`);
   }
   const fullPath = resolveInsideVault(notePath);
   if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
     throw new Error(`Notiz nicht gefunden: ${notePath}`);
   }
-  const raw = fs.readFileSync(fullPath, "utf8");
+  const raw = stripBrain2HealthBlock(fs.readFileSync(fullPath, "utf8"));
   const maxChars = 24000;
   if (raw.length > maxChars) {
     return `${raw.slice(0, maxChars)}\n\n[… gekürzt nach ${maxChars} Zeichen]`;
@@ -314,6 +359,7 @@ function handleSearch(args) {
   }
 
   const matchesScope = (relPath) => {
+    if (isHealthPrivatePath(relPath)) return false;
     if (folderPrefixLower && !relPath.toLowerCase().startsWith(folderPrefixLower)) {
       return false;
     }
@@ -473,6 +519,9 @@ function handleCapture(args) {
   const folder = args?.folder
     ? String(args.folder).replace(/^\/+|\/+$/g, "")
     : getActiveInboxFolder();
+  if (isHealthPrivatePath(folder) || folder.toLowerCase().startsWith(".obsidian") || folder.toLowerCase().startsWith(".trash")) {
+    throw new Error(`System-/Health-Ordner darf über brain2_capture nicht beschrieben werden: ${folder}`);
+  }
   const links = Array.isArray(args?.links)
     ? args.links.map((l) => String(l).trim()).filter(Boolean)
     : [];
@@ -544,9 +593,9 @@ function handleCapture(args) {
 
 function handleCompleteTask(args) {
   ensureVaultConfigured();
-  const notePath = String(args?.note_path || "").trim();
+  const notePath = assertUserNotePath(args?.note_path, "note_path");
   const taskQuery = String(args?.task_query || "").trim().toLowerCase();
-  if (!notePath || !taskQuery) {
+  if (!taskQuery) {
     throw new Error("`note_path` und `task_query` sind erforderlich.");
   }
 
@@ -580,9 +629,10 @@ function assertUserNotePath(relPath, label = "Pfad") {
     lower === ".trash" ||
     lower === brainLower ||
     lower.startsWith(`${brainLower}/`) ||
+    isHealthPrivatePath(clean) ||
     lower === "_today.md"
   ) {
-    throw new Error(`System-/Brain-Pfade dürfen nicht geändert werden: ${clean}`);
+    throw new Error(`System-/Brain-/Health-Pfade dürfen nicht geändert werden: ${clean}`);
   }
   return clean;
 }
@@ -604,15 +654,34 @@ function handleEditNote(args) {
     );
   }
 
+  const HEALTH_BLOCK_RE =
+    /<!--\s*brain2-health:start\s*-->[\s\S]*?<!--\s*brain2-health:end\s*-->/i;
+
   if (hasReplace) {
     const oldText = args.old_text;
     const newText = typeof args?.new_text === "string" ? args.new_text : "";
+    if (/<!--\s*brain2-health:/i.test(oldText) || /<!--\s*brain2-health:/i.test(newText)) {
+      throw new Error(
+        `Der geschützte Health-Marker-Block in \`${noteRel}\` darf über allgemeine Schreib-Tools nicht verändert werden.`
+      );
+    }
     const existing = fs.readFileSync(fullPath, "utf8");
     const firstIdx = existing.indexOf(oldText);
     if (firstIdx === -1) {
       throw new Error(
         `Der zu ersetzende Abschnitt (\`old_text\`) wurde in \`${noteRel}\` nicht gefunden. Lies die Notiz zuerst kurz mit \`brain2_read_note\`.`
       );
+    }
+    const healthMatch = existing.match(HEALTH_BLOCK_RE);
+    if (healthMatch && healthMatch.index !== undefined) {
+      const hStart = healthMatch.index;
+      const hEnd = hStart + healthMatch[0].length;
+      const rEnd = firstIdx + oldText.length;
+      if (firstIdx < hEnd && rEnd > hStart) {
+        throw new Error(
+          `Der geschützte Health-Marker-Block in \`${noteRel}\` darf über allgemeine Schreib-Tools nicht verändert werden.`
+        );
+      }
     }
     const secondIdx = existing.indexOf(oldText, firstIdx + oldText.length);
     if (secondIdx !== -1) {
@@ -626,7 +695,21 @@ function handleEditNote(args) {
     return `Abschnitt in \`${noteRel}\` erfolgreich geändert.`;
   }
 
-  const normalizedContent = args.content.replace(/\r\n/g, "\n").trimEnd() + "\n";
+  const existingFull = fs.readFileSync(fullPath, "utf8");
+  const existingHealthBlock = existingFull.match(HEALTH_BLOCK_RE);
+  let normalizedContent = args.content.replace(/\r\n/g, "\n").trimEnd() + "\n";
+  if (existingHealthBlock) {
+    if (/<!--\s*brain2-health:redacted\s*-->/i.test(normalizedContent)) {
+      normalizedContent = normalizedContent.replace(
+        /<!--\s*brain2-health:redacted\s*-->/i,
+        existingHealthBlock[0]
+      );
+    } else if (!normalizedContent.includes(existingHealthBlock[0])) {
+      throw new Error(
+        `Die Notiz \`${noteRel}\` enthält einen geschützten Health-Marker-Block. Bitte gezielt mit \`old_text\`/\`new_text\` außerhalb des Blocks bearbeiten.`
+      );
+    }
+  }
   fs.writeFileSync(fullPath, normalizedContent, "utf8");
   return `Notiz \`${noteRel}\` vollständig aktualisiert (vorherige Version bleibt im Obsidian-Sync-Verlauf erhalten).`;
 }
@@ -1012,11 +1095,46 @@ const TOOLS_WITH_HINTS = TOOLS.map((t) => ({
   },
 }));
 
+const WORKOUT_COMPLETE_TOOL = {
+  name: "brain2_complete_workout",
+  description:
+    "Meldet eine bestehende FIT-Workout-Notiz unter @me/_wkt/ als erledigt (nur Schreib-Bestätigung, kein Zugriff auf Gesundheitsrohwerte). Stößt den sofortigen oder nachgelagerten Watch-Abgleich an.",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+  inputSchema: {
+    type: "object",
+    properties: {
+      note_path: { type: "string", description: "Relativer Pfad der FIT-Notiz unter @me/_wkt/" },
+      performed: { type: "boolean", description: "Muss ausdrücklich true sein" },
+      reported_type: { type: "string", description: "Optional gemeldete Trainingsart" },
+      reported_duration_min: { type: "number", description: "Optional gemeldete Dauer in Minuten" },
+      reported_rpe: { type: "number", description: "Optional manuelle Session-RPE (1-10)" },
+      reported_notes: { type: "string", description: "Optionales Feedback" },
+      request_id: { type: "string", description: "Optionale Idempotenz-ID" },
+    },
+    required: ["note_path", "performed"],
+  },
+};
+
+let sharedHealthCache = null;
+function getSharedHealthCache() {
+  if (!sharedHealthCache) {
+    const dbPath = CONFIG.healthCacheDir
+      ? path.join(CONFIG.healthCacheDir, "health-cache.sqlite")
+      : undefined;
+    sharedHealthCache = new HealthCache(dbPath);
+  }
+  return sharedHealthCache;
+}
+
+function getGeneralMcpTools() {
+  return CONFIG.healthEnabled ? [...TOOLS_WITH_HINTS, WORKOUT_COMPLETE_TOOL] : TOOLS_WITH_HINTS;
+}
+
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
 
-function processMcpRequest(req) {
+async function processMcpRequest(req) {
   const { id, method, params } = req || {};
 
   if (method === "initialize") {
@@ -1026,7 +1144,7 @@ function processMcpRequest(req) {
       result: {
         protocolVersion: params?.protocolVersion || "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "brain2-mcp", version: "0.9.22" },
+        serverInfo: { name: "brain2-mcp", version: "0.9.27" },
         instructions: MCP_INSTRUCTIONS,
       },
     };
@@ -1041,7 +1159,7 @@ function processMcpRequest(req) {
   }
 
   if (method === "tools/list") {
-    return { jsonrpc: "2.0", id, result: { tools: TOOLS_WITH_HINTS } };
+    return { jsonrpc: "2.0", id, result: { tools: getGeneralMcpTools() } };
   }
 
   if (method === "tools/call") {
@@ -1060,7 +1178,18 @@ function processMcpRequest(req) {
       else if (name === "brain2_complete_task") text = handleCompleteTask(args);
       else if (name === "brain2_move_note") text = handleMoveNote(args);
       else if (name === "brain2_trash_note") text = handleTrashNote(args);
-      else throw new Error(`Unbekanntes Tool: ${name}`);
+      else if (name === "brain2_complete_workout") {
+        if (!CONFIG.healthEnabled) {
+          throw new Error("Health-Modul ist deaktiviert (BRAIN2_HEALTH_ENABLED=1 erforderlich).");
+        }
+        const res = await completeWorkoutSession(CONFIG.vaultPath, getSharedHealthCache(), args, {
+          timeZone: CONFIG.healthTimezone,
+        });
+        if (res.statusCode >= 400) {
+          throw new Error(res.body?.error || "Workout-Abschluss fehlgeschlagen.");
+        }
+        text = JSON.stringify(res.body, null, 2);
+      } else throw new Error(`Unbekanntes Tool: ${name}`);
 
       return {
         jsonrpc: "2.0",
@@ -1089,8 +1218,8 @@ function processMcpRequest(req) {
   return null;
 }
 
-function handleRequest(req) {
-  const res = processMcpRequest(req);
+async function handleRequest(req) {
+  const res = await processMcpRequest(req);
   if (res) send(res);
 }
 
@@ -1157,6 +1286,15 @@ function startHttpServer() {
     process.exit(1);
   }
 
+  const routeHealthRequest = createHealthHttpRouter({
+    enabled: CONFIG.healthEnabled,
+    ingestToken: CONFIG.healthIngestToken,
+    mcpReadToken: CONFIG.healthMcpToken,
+    vaultPath: CONFIG.vaultPath,
+    timeZone: CONFIG.healthTimezone,
+    getCache: getSharedHealthCache,
+  });
+
   const server = http.createServer(async (req, res) => {
     const urlObj = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = urlObj.pathname.replace(/\/+$/, "") || "/";
@@ -1166,8 +1304,8 @@ function startHttpServer() {
     if (method === "OPTIONS") {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Mcp-Session-Id",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": "Authorization, X-Health-Token, X-Health-Adapter, Content-Type, Accept, Mcp-Session-Id",
       });
       res.end();
       return;
@@ -1175,6 +1313,11 @@ function startHttpServer() {
 
     if (method === "GET" && pathname === "/health") {
       sendJson(res, 200, { ok: true, service: "brain2-remote" });
+      return;
+    }
+
+    // Isolated Health REST & Health-MCP routes (separate header auth, feature flag OFF by default)
+    if (await routeHealthRequest(req, res, urlObj)) {
       return;
     }
 
@@ -1242,7 +1385,9 @@ function startHttpServer() {
         try {
           const payload = await readJsonBody(req);
           if (Array.isArray(payload)) {
-            const responses = payload.map((item) => processMcpRequest(item)).filter(Boolean);
+            const responses = (await Promise.all(payload.map((item) => processMcpRequest(item)))).filter(
+              Boolean
+            );
             if (responses.length === 0) {
               res.writeHead(202);
               res.end();
@@ -1251,7 +1396,7 @@ function startHttpServer() {
             sendJson(res, 200, responses);
             return;
           }
-          const response = processMcpRequest(payload);
+          const response = await processMcpRequest(payload);
           if (!response) {
             res.writeHead(202);
             res.end();
