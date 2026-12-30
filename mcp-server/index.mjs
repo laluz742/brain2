@@ -494,11 +494,11 @@ function handleCapture(args) {
     fullPath = resolveInsideVault(relPath);
   }
 
-  const body = [`# ${title}`];
+  const body = [];
   if (tags.length > 0) {
-    body.push(tags.map((t) => `#${t}`).join(" "));
+    body.push(tags.map((t) => `#${t}`).join(" "), "");
   }
-  body.push("", content, "");
+  body.push(content, "");
 
   if (tasks.length > 0) {
     body.push("## Aufgaben", "");
@@ -830,8 +830,8 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        title: { type: "string", description: "Kurzer, prägnanter Titel" },
-        content: { type: "string", description: "Markdown-Inhalt / Zusammenfassung" },
+        title: { type: "string", description: "Kurzer, prägnanter Titel (wird als Dateiname verwendet, nicht als # Überschrift im Text)" },
+        content: { type: "string", description: "Markdown-Inhalt / Zusammenfassung (ohne wiederholte # Titel-Zeile am Anfang)" },
         project: { type: "string", description: "Projektname (optional)" },
         tags: {
           type: "array",
