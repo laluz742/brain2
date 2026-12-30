@@ -30,7 +30,7 @@ import {
   reconcileConfirmedWorkoutsForDates,
 } from "./workouts.mjs";
 
-export const MAX_HEALTH_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_HEALTH_BODY_BYTES = 20 * 1024 * 1024; // 20 MB
 
 /**
  * Constant-time token comparison using SHA-256 digests (no length leak).
