@@ -34,6 +34,7 @@ export const ALLOWED_METRIC_TYPES = new Set([
   "move_time_min",
   "stand_time_min",
   "stand_hours",
+  "hr_recovery_1min",
 ]);
 
 /**
@@ -86,6 +87,11 @@ const VENDOR_METRIC_MAP = new Map([
   ["apple_stand_hours", "stand_hours"],
   ["stand_hour", "stand_hours"],
   ["stand_hours", "stand_hours"],
+  ["heart_rate_recovery_one_minute", "hr_recovery_1min"],
+  ["heart_rate_recovery_1_min", "hr_recovery_1min"],
+  ["heart_rate_recovery_1min", "hr_recovery_1min"],
+  ["hr_recovery_1min", "hr_recovery_1min"],
+  ["cardio_recovery", "hr_recovery_1min"],
 ]);
 
 /**
@@ -371,6 +377,13 @@ export function normalizeMetricUnit(canonicalType, rawValue, rawUnit) {
       if (u === "" || u === "count" || u === "hr" || u === "hrs" || u === "h" || u === "hour" || u === "hours") {
         if (val < 0 || val > 24) return { error: "implausible_stand_hours" };
         return { value: Math.round(val), unit: "count" };
+      }
+      return { error: `unsupported_unit:${u}` };
+    }
+    case "hr_recovery_1min": {
+      if (u === "" || u === "bpm" || u === "count/min" || u === "beats/min") {
+        if (val < 0 || val > 120) return { error: "implausible_hr_recovery" };
+        return { value: roundNum(val, 1), unit: "bpm" };
       }
       return { error: `unsupported_unit:${u}` };
     }

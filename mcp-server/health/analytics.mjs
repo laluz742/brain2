@@ -298,6 +298,8 @@ function defaultUnitForType(type) {
       return "min";
     case "stand_hours":
       return "count";
+    case "hr_recovery_1min":
+      return "bpm";
     default:
       return "";
   }
@@ -441,6 +443,7 @@ export function computeHealthSummary(cache, opts = {}) {
           "move_time_min",
           "stand_time_min",
           "stand_hours",
+          "hr_recovery_1min",
         ];
 
   const totalDays = enumerateDates(dateFrom, dateTo).length;

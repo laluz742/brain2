@@ -93,6 +93,7 @@ export function buildDailyHealthMarkdown(cache, vaultPath, localDate, opts = {})
     `- **HRV (RMSSD):** ${formatVal(m.hrv_rmssd?.latest?.value, "ms")}`,
     `- **Schritte:** ${formatVal(m.steps?.latest?.value, "")}${m.steps?.latest?.source ? ` *(${m.steps.latest.source})*` : ""}`,
     `- **VO2max:** ${formatVal(m.vo2_max?.latest?.value, "mL/kg·min")}`,
+    `- **HF-Erholung (1 min):** ${formatVal(m.hr_recovery_1min?.latest?.value, "bpm")}`,
     `- **Workout Effort Score:** ${formatVal(m.workout_effort_score?.latest?.value, "/ 10")}`,
     `- **Aktivitätskalorien (Wearable-Schätzung):** ${formatVal(m.active_energy_kcal?.latest?.value, "kcal")}`,
     `- **Trainingsminuten (Apple Exercise):** ${formatVal(m.exercise_time_min?.latest?.value, "min")}`,
