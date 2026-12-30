@@ -157,6 +157,7 @@ export async function processHealthIngestPayload(payload, ctx) {
     adapterVersion = "health-auto-export-v2",
     beforeCommitHook = null,
     afterCommitBeforeCacheHook = null,
+    deferProjections = false,
   } = ctx;
 
   const importId = `imp_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
@@ -250,14 +251,28 @@ export async function processHealthIngestPayload(payload, ctx) {
       } catch {
         warnings.push("workout_reconcile_pending");
       }
-      try {
-        projectAffectedHealthReports(vaultPath, cache, affectedDays, {
-          timeZone: timeZone || DEFAULT_TIMEZONE,
+      if (deferProjections) {
+        const daysCopy = [...affectedDays];
+        setImmediate(() => {
+          try {
+            projectAffectedHealthReports(vaultPath, cache, daysCopy, {
+              timeZone: timeZone || DEFAULT_TIMEZONE,
+            });
+          } catch {
+            // non-fatal background projection error
+          }
         });
-        analysisStatus = "projected";
-      } catch {
-        analysisStatus = "projection_pending";
-        warnings.push("markdown_projection_pending");
+        analysisStatus = "projected_async";
+      } else {
+        try {
+          projectAffectedHealthReports(vaultPath, cache, affectedDays, {
+            timeZone: timeZone || DEFAULT_TIMEZONE,
+          });
+          analysisStatus = "projected";
+        } catch {
+          analysisStatus = "projection_pending";
+          warnings.push("markdown_projection_pending");
+        }
       }
     } catch {
       analysisStatus = "cache_pending";
@@ -729,6 +744,7 @@ export function createHealthHttpRouter(config) {
           cache: config.getCache(),
           timeZone: config.timeZone,
           adapterVersion,
+          deferProjections: true,
         });
         sendJson(res, result.statusCode, result.body);
       } catch (err) {

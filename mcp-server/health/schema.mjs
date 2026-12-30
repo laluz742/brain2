@@ -1195,6 +1195,67 @@ export function normalizeSyncFitV1(payload, opts = {}) {
           : "raw";
     const localDate = toLocalDate(startTs.utcMs, timeZone);
 
+    // Pre-aggregate high-frequency raw cumulative ticks (e.g. 1-min Apple Watch energy/steps)
+    // into deterministic hourly buckets per (localDate, type, source) to keep .md containers compact.
+    const isRawCumulative =
+      aggregation === "raw" &&
+      (canonicalType === "steps" ||
+        canonicalType === "active_energy_kcal" ||
+        canonicalType === "exercise_time_min" ||
+        canonicalType === "move_time_min" ||
+        canonicalType === "stand_time_min" ||
+        canonicalType === "stand_hours");
+
+    if (isRawCumulative) {
+      const day = ensureDay(localDate);
+      if (!day.hourlyBuckets) day.hourlyBuckets = new Map();
+      const hourKey = startTs.utcIso.slice(0, 13); // YYYY-MM-DDTHH
+      const bucketKey = `${canonicalType}|${source}|${hourKey}`;
+      let b = day.hourlyBuckets.get(bucketKey);
+      if (!b) {
+        b = {
+          id: computeDeterministicFingerprint([
+            "bucket",
+            canonicalType,
+            source,
+            "hourly",
+            localDate,
+            hourKey,
+          ]),
+          idSource: "bucket",
+          type: canonicalType,
+          value: 0,
+          unit: norm.unit,
+          start: startTs.original,
+          startUtc: startTs.utcIso,
+          offset: startTs.offset,
+          end: endTs ? endTs.original : startTs.original,
+          endUtc: endTs ? endTs.utcIso : startTs.utcIso,
+          source,
+          sourcePriority: getSourcePriority(source),
+          aggregation: "hourly",
+          valueSemantic: "hourly_sum_from_raw",
+          quality: "valid",
+          vendorVersion,
+        };
+        day.hourlyBuckets.set(bucketKey, b);
+      }
+      b.value =
+        canonicalType === "steps" || canonicalType === "stand_hours"
+          ? Math.round(b.value + norm.value)
+          : roundNum(b.value + norm.value, 2);
+      if (startTs.utcIso < b.startUtc) {
+        b.start = startTs.original;
+        b.startUtc = startTs.utcIso;
+      }
+      const candEndUtc = endTs ? endTs.utcIso : startTs.utcIso;
+      if (candEndUtc > b.endUtc) {
+        b.end = endTs ? endTs.original : startTs.original;
+        b.endUtc = candEndUtc;
+      }
+      continue;
+    }
+
     const id =
       vendorId ||
       (aggregation === "raw"
@@ -1235,8 +1296,14 @@ export function normalizeSyncFitV1(payload, opts = {}) {
     });
   }
 
-  // Finalize raw sleep segments per wake-date into canonical deduplicated sleep records
+  // Finalize hourly cumulative buckets and raw sleep segments per wake-date
   for (const [localDate, day] of recordsByDay.entries()) {
+    if (day.hourlyBuckets && day.hourlyBuckets.size > 0) {
+      for (const b of day.hourlyBuckets.values()) {
+        day.metrics.push(b);
+      }
+      delete day.hourlyBuckets;
+    }
     if (day.sleepSegments.length > 0) {
       const merged = computeMergedSleepMinutes(day.sleepSegments);
       const sources = Array.from(new Set(day.sleepSegments.map((s) => s.source))).sort();
