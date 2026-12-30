@@ -91,14 +91,24 @@ export function selectDailyMetricValue(type, rows) {
   const maxPriority = Math.max(...rows.map((r) => Number(r.source_priority || 0)));
   const topRows = rows.filter((r) => Number(r.source_priority || 0) === maxPriority);
 
-  if (type === "steps") {
+  const isCumulative =
+    type === "steps" ||
+    type === "active_energy_kcal" ||
+    type === "exercise_time_min" ||
+    type === "move_time_min" ||
+    type === "stand_time_min" ||
+    type === "stand_hours";
+
+  if (isCumulative) {
+    const unit = topRows[0].unit || defaultUnitForType(type);
+    const fmt = (v) => (type === "steps" || type === "stand_hours" ? Math.round(v) : roundNum(v, 1));
     // Prefer daily aggregate snapshot over raw sum if present for top source
     const dailyRows = topRows.filter((r) => r.aggregation === "daily");
     if (dailyRows.length > 0) {
       const latest = [...dailyRows].sort((a, b) => b.start_utc.localeCompare(a.start_utc))[0];
       return {
-        value: Math.round(latest.value),
-        unit: "count",
+        value: fmt(latest.value),
+        unit,
         source: latest.source,
         allSources: sources,
         multiSourceDetected: sources.length > 1,
@@ -110,8 +120,8 @@ export function selectDailyMetricValue(type, rows) {
     const sameSource = topRows.filter((r) => r.source === primarySource);
     const total = sameSource.reduce((acc, r) => acc + Number(r.value || 0), 0);
     return {
-      value: Math.round(total),
-      unit: "count",
+      value: fmt(total),
+      unit,
       source: primarySource,
       allSources: sources,
       multiSourceDetected: sources.length > 1,
@@ -274,6 +284,20 @@ function defaultUnitForType(type) {
       return "ms";
     case "steps":
       return "count";
+    case "vo2_max":
+      return "mL/kg·min";
+    case "workout_effort_score":
+      return "score";
+    case "height":
+      return "cm";
+    case "active_energy_kcal":
+      return "kcal";
+    case "exercise_time_min":
+    case "move_time_min":
+    case "stand_time_min":
+      return "min";
+    case "stand_hours":
+      return "count";
     default:
       return "";
   }
@@ -401,7 +425,23 @@ export function computeHealthSummary(cache, opts = {}) {
   const requestedMetrics =
     Array.isArray(opts.metrics) && opts.metrics.length > 0
       ? opts.metrics
-      : ["weight", "body_fat", "sleep", "resting_heart_rate", "hrv_sdnn", "hrv_rmssd", "steps"];
+      : [
+          "weight",
+          "body_fat",
+          "sleep",
+          "resting_heart_rate",
+          "hrv_sdnn",
+          "hrv_rmssd",
+          "steps",
+          "vo2_max",
+          "workout_effort_score",
+          "height",
+          "active_energy_kcal",
+          "exercise_time_min",
+          "move_time_min",
+          "stand_time_min",
+          "stand_hours",
+        ];
 
   const totalDays = enumerateDates(dateFrom, dateTo).length;
   const metricsSummary = {};

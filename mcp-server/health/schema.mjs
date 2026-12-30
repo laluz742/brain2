@@ -26,6 +26,14 @@ export const ALLOWED_METRIC_TYPES = new Set([
   "hrv_sdnn",
   "hrv_rmssd",
   "steps",
+  "vo2_max",
+  "workout_effort_score",
+  "height",
+  "active_energy_kcal",
+  "exercise_time_min",
+  "move_time_min",
+  "stand_time_min",
+  "stand_hours",
 ]);
 
 /**
@@ -58,6 +66,26 @@ const VENDOR_METRIC_MAP = new Map([
   ["hrv_rmssd", "hrv_rmssd"],
   ["step_count", "steps"],
   ["steps", "steps"],
+  ["vo2_max", "vo2_max"],
+  ["vo2max", "vo2_max"],
+  ["cardio_fitness", "vo2_max"],
+  ["workout_effort_score", "workout_effort_score"],
+  ["estimated_workout_effort_score", "workout_effort_score"],
+  ["physical_effort", "workout_effort_score"],
+  ["height", "height"],
+  ["body_height", "height"],
+  ["active_energy_burned", "active_energy_kcal"],
+  ["active_energy", "active_energy_kcal"],
+  ["apple_exercise_time", "exercise_time_min"],
+  ["exercise_time", "exercise_time_min"],
+  ["apple_move_time", "move_time_min"],
+  ["move_time", "move_time_min"],
+  ["apple_stand_time", "stand_time_min"],
+  ["stand_time", "stand_time_min"],
+  ["apple_stand_hour", "stand_hours"],
+  ["apple_stand_hours", "stand_hours"],
+  ["stand_hour", "stand_hours"],
+  ["stand_hours", "stand_hours"],
 ]);
 
 /**
@@ -251,6 +279,100 @@ export function normalizeMetricUnit(canonicalType, rawValue, rawUnit) {
         return { value: roundNum(mins, 1), unit: "min" };
       }
       return { error: `unsupported_unit:${u || "missing"}` };
+    }
+    case "vo2_max": {
+      const compact = u.replace(/\s+/g, "");
+      if (
+        compact === "" ||
+        compact === "ml/kg·min" ||
+        compact === "ml/kg/min" ||
+        compact === "ml/min·kg" ||
+        compact === "ml/min/kg" ||
+        compact === "ml/(kg·min)" ||
+        compact === "ml/(kg*min)" ||
+        compact === "ml/kg*min" ||
+        compact === "ml/min*kg" ||
+        compact === "ml/kg"
+      ) {
+        if (val < 10 || val > 95) return { error: "implausible_vo2_max" };
+        return { value: roundNum(val, 1), unit: "mL/kg·min" };
+      }
+      return { error: `unsupported_unit:${u}` };
+    }
+    case "workout_effort_score": {
+      if (
+        u === "" ||
+        u === "score" ||
+        u === "count" ||
+        u === "pt" ||
+        u === "pts" ||
+        u === "effort" ||
+        u.includes("effort")
+      ) {
+        if (val < 0 || val > 10) return { error: "implausible_effort_score" };
+        return { value: roundNum(val, 1), unit: "score" };
+      }
+      return { error: `unsupported_unit:${u}` };
+    }
+    case "height": {
+      if (u === "cm" || u === "centimeter" || u === "centimeters") {
+        if (val < 50 || val > 250) return { error: "implausible_height" };
+        return { value: roundNum(val, 1), unit: "cm" };
+      }
+      if (u === "m" || u === "meter" || u === "meters") {
+        const cm = val * 100;
+        if (cm < 50 || cm > 250) return { error: "implausible_height" };
+        return { value: roundNum(cm, 1), unit: "cm" };
+      }
+      if (u === "in" || u === "inch" || u === "inches") {
+        const cm = val * 2.54;
+        if (cm < 50 || cm > 250) return { error: "implausible_height" };
+        return { value: roundNum(cm, 1), unit: "cm" };
+      }
+      if (u === "ft" || u === "foot" || u === "feet") {
+        const cm = val * 30.48;
+        if (cm < 50 || cm > 250) return { error: "implausible_height" };
+        return { value: roundNum(cm, 1), unit: "cm" };
+      }
+      return { error: `unsupported_unit:${u || "missing"}` };
+    }
+    case "active_energy_kcal": {
+      if (u === "" || u === "kcal" || u === "cal" || u === "kilocalories" || u === "calories") {
+        if (val < 0 || val > 15000) return { error: "implausible_active_energy" };
+        return { value: roundNum(val, 1), unit: "kcal" };
+      }
+      if (u === "kj" || u === "kilojoules") {
+        const kcal = val / 4.184;
+        if (kcal < 0 || kcal > 15000) return { error: "implausible_active_energy" };
+        return { value: roundNum(kcal, 1), unit: "kcal" };
+      }
+      return { error: `unsupported_unit:${u}` };
+    }
+    case "exercise_time_min":
+    case "move_time_min":
+    case "stand_time_min": {
+      if (u === "" || u === "min" || u === "mins" || u === "minute" || u === "minutes") {
+        if (val < 0 || val > 1440) return { error: "implausible_duration" };
+        return { value: roundNum(val, 1), unit: "min" };
+      }
+      if (u === "s" || u === "sec" || u === "seconds") {
+        const mins = val / 60;
+        if (mins < 0 || mins > 1440) return { error: "implausible_duration" };
+        return { value: roundNum(mins, 1), unit: "min" };
+      }
+      if (u === "hr" || u === "hrs" || u === "h" || u === "hour" || u === "hours") {
+        const mins = val * 60;
+        if (mins < 0 || mins > 1440) return { error: "implausible_duration" };
+        return { value: roundNum(mins, 1), unit: "min" };
+      }
+      return { error: `unsupported_unit:${u}` };
+    }
+    case "stand_hours": {
+      if (u === "" || u === "count" || u === "hr" || u === "hrs" || u === "h" || u === "hour" || u === "hours") {
+        if (val < 0 || val > 24) return { error: "implausible_stand_hours" };
+        return { value: Math.round(val), unit: "count" };
+      }
+      return { error: `unsupported_unit:${u}` };
     }
     default:
       return { error: "disallowed_metric_type" };
@@ -997,6 +1119,42 @@ export function normalizeSyncFitV1(payload, opts = {}) {
         source,
         priority: getSourcePriority(source),
       });
+      continue;
+    }
+
+    // 2b. Native SyncFit Activity Summary / Activity Rings (`activity_summary` / `activity_rings`)
+    if (
+      metricName === "activity_summary" ||
+      metricName === "activity_rings" ||
+      metricName === "apple_activity_summary"
+    ) {
+      const details = s.details && typeof s.details === "object" ? s.details : {};
+      const localDate = toLocalDate(startTs.utcMs, timeZone);
+      const pushRingMetric = (type, rawVal, unit) => {
+        if (rawVal == null || !Number.isFinite(Number(rawVal))) return;
+        const norm = normalizeMetricUnit(type, rawVal, unit);
+        if (norm.error) return;
+        ensureDay(localDate).metrics.push({
+          id: computeDeterministicFingerprint(["bucket", type, source, "daily", localDate, "rings"]),
+          idSource: "bucket",
+          type,
+          value: norm.value,
+          unit: norm.unit,
+          start: startTs.original,
+          startUtc: startTs.utcIso,
+          offset: startTs.offset,
+          end: endTs ? endTs.original : startTs.original,
+          endUtc: endTs ? endTs.utcIso : startTs.utcIso,
+          source,
+          sourcePriority: getSourcePriority(source),
+          aggregation: "daily",
+          valueSemantic: "daily_snapshot",
+          vendorVersion,
+        });
+      };
+      pushRingMetric("active_energy_kcal", details.activeEnergyBurned ?? details.activeEnergy, "kcal");
+      pushRingMetric("exercise_time_min", details.appleExerciseTime ?? details.exerciseTime, "min");
+      pushRingMetric("stand_hours", details.appleStandHours ?? details.standHours, "count");
       continue;
     }
 
